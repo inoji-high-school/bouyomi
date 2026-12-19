@@ -20,6 +20,7 @@ import soundfile as sf
 from expressions import delivery_examples, delivery_target, save, speak
 from reference_audio import thumps
 from source_audio import RATE, Preparation, decode, diarize, snapshot
+from vocal_separator import MODEL_ID, VocalSeparator
 from voice_selection import select, voice_candidates
 
 from prosody import delivery_distance, pauses, try_features
@@ -43,7 +44,7 @@ def frame_levels(x):
     return np.concatenate([envelope(x[i : i + block]) for i in range(0, len(x), block)])
 
 
-def intervals(x, *, adaptive=False):
+def intervals(x, *, adaptive=False, long_windows=None):
     """Keep hesitations inside a phrase and trim only sustained silence."""
     if len(x) < RATE:
         return
@@ -58,7 +59,17 @@ def intervals(x, *, adaptive=False):
     for part in np.split(loud, np.flatnonzero(np.diff(loud) > 35) + 1):
         start = max(0, int(part[0]) - 8) * HOP
         end = min(len(x), (int(part[-1]) + 11) * HOP)
-        if RATE <= end - start <= 10 * RATE:
+        if long_windows is not None and end - start > 10 * RATE:
+            # Music can mask every pause. Keep these windows for the second pass.
+            count = (end - start + 10 * RATE - 1) // (10 * RATE)
+            for i in range(count):
+                window = (
+                    start + (end - start) * i // count,
+                    start + (end - start) * (i + 1) // count,
+                )
+                long_windows.add(window)
+                yield window
+        elif RATE <= end - start <= 10 * RATE:
             yield start, end
 
 
@@ -134,12 +145,43 @@ def recording_quality(audio):
     }
 
 
-def analyze(source, cache, get_classifier, preparation):
+def inspect_clip(x, start, folder, cache, get_classifier, *, pending=None):
+    scores = get_classifier().classify(x)
+    if not is_speech(scores):
+        if pending is not None and has_background_music(scores):
+            pending.append((start, start + len(x), True))
+        return None
+    features = try_features(x)
+    if not features or np.mean(np.abs(x) >= 0.999) > 0.001:
+        return None
+    path = folder / f"{start}.wav"
+    sf.write(path, x, RATE, subtype="FLOAT")
+    return dict(
+        clip=str(path.relative_to(cache)),
+        start=start / RATE,
+        samples=len(x),
+        sha256=hashlib.sha256(x).hexdigest(),
+        vector=get_classifier().embedding(path, x),
+        high_floor_db=high_floor_db(x),
+        scores=scores,
+        **features,
+    )
+
+
+def has_background_music(scores):
+    return (
+        scores["Speech"] >= 0.5
+        and scores["Music"] >= 0.1
+        and max(scores["Singing"], scores["Laughter"]) < 0.1
+    )
+
+
+def analyze(source, cache, get_classifier, preparation, backgrounds=None):
     """Cache per recording so adding a new recording does not reclassify past audio."""
     with source.open("rb") as f:
         key = hashlib.file_digest(f, "sha256").hexdigest()
     folder = cache / key
-    index = folder / "clips.json"
+    index = folder / "analysis.json"
     quality_file = folder / "recording.json"
     quality = None
     if preparation.adaptive and quality_file.exists():
@@ -147,7 +189,10 @@ def analyze(source, cache, get_classifier, preparation):
         if quality["excluded"]:
             return [], quality
     if index.exists() and (not preparation.adaptive or quality is not None):
-        return json.loads(index.read_text()), quality
+        data = json.loads(index.read_text())
+        if backgrounds is not None and data["music"]:
+            backgrounds[source] = (folder, data["music"])
+        return data["clips"], quality
     folder.mkdir(parents=True, exist_ok=True)
     rows = []
     with tempfile.TemporaryDirectory(dir=folder) as tmp:
@@ -163,36 +208,32 @@ def analyze(source, cache, get_classifier, preparation):
             staged.replace(quality_file)
             if quality["excluded"]:
                 return [], quality
-            if index.exists():
-                return json.loads(index.read_text()), quality
-        phrases = intervals(audio, adaptive=preparation.adaptive)
+        music = []
+        long_windows = set()
+        phrases = intervals(
+            audio, adaptive=preparation.adaptive, long_windows=long_windows
+        )
         if preparation.diarize:
             phrases = diarize(audio, phrases, Path(tmp))
         for start, end in spread(phrases, preparation.limit):
-            x = audio[start:end].copy()
-            features = try_features(x)
-            if not features or np.mean(np.abs(x) >= 0.999) > 0.001:
+            if (start, end) in long_windows:
+                music.append((start, end, False))
                 continue
-            classifier = get_classifier()
-            scores = classifier.classify(x)
-            if not is_speech(scores):
-                continue
-            path = folder / f"{start}.wav"
-            sf.write(path, x, RATE, subtype="FLOAT")
-            rows.append(
-                dict(
-                    clip=str(path.relative_to(cache)),
-                    start=start / RATE,
-                    samples=end - start,
-                    sha256=hashlib.sha256(x).hexdigest(),
-                    vector=classifier.embedding(path, x),
-                    high_floor_db=high_floor_db(x),
-                    scores=scores,
-                    **features,
-                )
+            row = inspect_clip(
+                audio[start:end].copy(),
+                start,
+                folder,
+                cache,
+                get_classifier,
+                pending=music,
             )
-        save(Path(tmp) / "clips.json", rows)
-        (Path(tmp) / "clips.json").replace(index)
+            if row:
+                rows.append(row)
+        staged = Path(tmp) / "analysis.json"
+        save(staged, {"clips": rows, "music": music})
+        staged.replace(index)
+        if backgrounds is not None and music:
+            backgrounds[source] = (folder, music)
     return rows, quality
 
 
@@ -226,9 +267,8 @@ def sustained_highs(row):
     return floor is not None and floor >= HIGH_FLOOR_DB
 
 
-def split_recordings(rows, cache=None):
-    """Reserve whole input files before balancing the voice sample by pitch."""
-    candidates = voice_candidates(rows)
+def reserve_recordings(candidates):
+    """Freeze whole-file roles before supplementing the reference."""
     seconds = selection_seconds(candidates, "source")
     sources = sorted(seconds, key=lambda name: (seconds[name], name))
     sets = {}
@@ -243,6 +283,16 @@ def split_recordings(rows, cache=None):
         ][:limit]
     keep = set(sources)
     pool = [r for r in candidates if r["source"] in keep]
+    return pool, sets
+
+
+def split_recordings(rows, cache=None):
+    clean = [r for r in rows if not r.get("separated")]
+    pool, sets = reserve_recordings(voice_candidates(clean or rows))
+    if clean and len(clean) < len(rows):
+        # supplement already screened and budgeted these against the clean pool.
+        extra = [r for r in rows if r.get("separated")]
+        return select(pool) + select(extra), sets
     if cache is None or sum(r["samples"] for r in pool) <= 120 * RATE:
         return select(pool), sets
     for row in pool:
@@ -275,6 +325,7 @@ def summary(result):
     excluded = sum(r["excluded"] for r in result["recordings"].values())
     flagged = result.get("thump_clips", 0)
     high_floor = result.get("high_floor_clips", 0)
+    separated = result.get("separated_seconds", 0)
     bands = result["register_seconds"]
     pitch = " / ".join(
         f"{key} {bands.get(key, 0):.1f}秒" for key in ("低め", "中間", "高め")
@@ -282,6 +333,7 @@ def summary(result):
     return (
         f"{result['voice']}  {result['seconds']:.2f}秒  "
         f"採用音源 {len(result['source_seconds'])}/{result['source_count']}  {pitch}"
+        + (f"  うち BGM 分離 {separated:.2f}秒" if separated else "")
         + (f"  背景音で除外 {excluded}本" if excluded else "")
         + (
             f"  高域の持続音の候補 {high_floor}発話（selection.json）"
@@ -447,13 +499,91 @@ def tune(
     }
 
 
+def separated_clips(backgrounds, cache, preparation, get_classifier, reserved, counts):
+    separator = None
+    for source, (folder, windows) in backgrounds.items():
+        if source.name in reserved:
+            continue
+        dest = folder / MODEL_ID
+        dest.mkdir(exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=dest) as tmp:
+            audio = None
+            for start, end, detected in windows:
+                if preparation.limit and counts[source.name] >= preparation.limit:
+                    break
+                index = dest / f"{start}-{end}.json"
+                if index.exists():
+                    clips = json.loads(index.read_text())
+                else:
+                    if audio is None:
+                        pcm = Path(tmp) / "mono.raw"
+                        decode(source, pcm, preparation.denoise)
+                        audio = np.memmap(pcm, dtype="<f4", mode="r")
+                    x = audio[start:end].copy()
+                    clips = []
+                    if detected or has_background_music(get_classifier().classify(x)):
+                        print(
+                            f"BGM を分離します。{source.name} {start / RATE:.1f}秒〜",
+                            flush=True,
+                        )
+                        if separator is None:
+                            separator = VocalSeparator()
+                        voice = separator(x)
+                        for a, b in intervals(voice, adaptive=preparation.adaptive):
+                            row = inspect_clip(
+                                voice[a:b], start + a, dest, cache, get_classifier
+                            )
+                            if row:
+                                clips.append(dict(row, separated=True))
+                    staged = Path(tmp) / "clips.json"
+                    save(staged, clips)
+                    staged.replace(index)
+                for row in clips:
+                    if preparation.limit and counts[source.name] >= preparation.limit:
+                        break
+                    yield dict(row, source=source.name)
+
+
+def supplement(rows, backgrounds, cache, preparation, get_classifier, accept):
+    clean = voice_candidates(rows) if rows else []
+    if sum(r["samples"] for r in clean) >= 120 * RATE:
+        return
+    pool, sets = reserve_recordings(clean)
+    reserved = {r["source"] for group in sets.values() for r in group}
+    remaining = 120 * RATE - sum(r["samples"] for r in pool)
+    if remaining < RATE:
+        return
+    seen = {r["sha256"] for r in rows}
+    counts = Counter(r["source"] for r in rows)
+    clips = separated_clips(
+        backgrounds, cache, preparation, get_classifier, reserved, counts
+    )
+    with closing(clips):
+        for row in clips:
+            if row["sha256"] in seen or row["samples"] > remaining:
+                continue
+            if clean:
+                row["similarity"] = float(np.dot(clean[0]["vector"], row["vector"]))
+                if row["similarity"] < 0.90:
+                    continue
+            if not accept(row):
+                continue
+            seen.add(row["sha256"])
+            rows.append(row)
+            counts[row["source"]] += 1
+            remaining -= row["samples"]
+            if remaining < RATE:
+                break
+
+
 def analyze_recordings(sources, preparation, cache):
     get_classifier = memoize(Classifier)
     rows = []
+    backgrounds = {}
     recordings = {}
     for i, (path, _, _) in enumerate(sources, 1):
         print(f"{i}/{len(sources)} {path.name}", flush=True)
-        clips, quality = analyze(path, cache, get_classifier, preparation)
+        clips, quality = analyze(path, cache, get_classifier, preparation, backgrounds)
         if quality is not None:
             recordings[path.name] = quality
         rows.extend(dict(r, source=path.name) for r in clips)
@@ -463,23 +593,33 @@ def analyze_recordings(sources, preparation, cache):
         )
     rejected = Counter()
     high_floor = Counter()
-    if preparation.adaptive:
-        kept = []
-        for row in rows:
-            row["quiet_rms"], row["contrast_db"] = clip_levels(
-                read_audio(cache / row["clip"])
-            )
-            if row["contrast_db"] < MIN_CONTRAST_DB:
-                rejected[row["source"]] += 1
-            elif row["quiet_rms"] > QUIET:
-                high_floor[row["source"]] += 1
-            else:
-                kept.append(row)
-        rows = kept
-        if (rejected or high_floor) and not rows:
-            raise ValueError(
-                f"音量差{MIN_CONTRAST_DB} dB以上で静かな部分の実効値が{QUIET}以下の発話がありません。"
-            )
+
+    def accept(row):
+        if not preparation.adaptive:
+            return True
+        row["quiet_rms"], row["contrast_db"] = clip_levels(
+            read_audio(cache / row["clip"])
+        )
+        if row["contrast_db"] < MIN_CONTRAST_DB:
+            rejected[row["source"]] += 1
+        elif row["quiet_rms"] > QUIET:
+            high_floor[row["source"]] += 1
+        else:
+            return True
+        return False
+
+    rows = list(filter(accept, rows))
+    if backgrounds:
+        try:
+            supplement(rows, backgrounds, cache, preparation, get_classifier, accept)
+        except (ValueError, OSError, subprocess.CalledProcessError) as exc:
+            if not rows:
+                raise
+            print(f"BGM 分離を中断し、取得済みの発話で続けます。{exc}", flush=True)
+    if (rejected or high_floor) and not rows:
+        raise ValueError(
+            f"音量差{MIN_CONTRAST_DB} dB以上で静かな部分の実効値が{QUIET}以下の発話がありません。"
+        )
     get_classifier.cache_clear()
     return rows, {
         "recordings": recordings,
@@ -518,6 +658,8 @@ def write_reference(folder, cache, chosen, sets, *, fixed_voice=None):
     seconds = sf.info(reference).duration
     return {
         "seconds": seconds,
+        "separated_seconds": sum(r["samples"] for r in chosen if r.get("separated"))
+        / RATE,
         "high_floor_clips": sum(map(sustained_highs, chosen)),
         "thump_clips": sum(bool(row["thumps"]) for row in chosen),
         "source_seconds": selection_seconds(chosen, "source"),
