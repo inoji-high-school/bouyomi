@@ -1,0 +1,129 @@
+--- a/src/linear.cpp
++++ b/src/linear.cpp
+@@ -33,9 +33,8 @@
+     l.bias = bias ? to_f32(*bias) : std::vector<float>((size_t) l.out, 0.0f);
+     if (bias && (int64_t) l.bias.size() != l.out) throw std::runtime_error(bias->name + " does not fit " + w.name);
+     const bool once = use_ == Use::Once;
+-    const Format format = once && w.type == DType::Q8_0 ? Format::Q8_0 : format_for(once ? Precision::F32 : k_.precision, w.type, w.name);
+-    k_.pack({w.type, w.data, l.in, l.out, 1}, format, l.w);
+-    if (l.w.values != w.data) m_.release(w);
++    l.source = {w.type, w.data, l.in, l.out, 1};
++    l.format = format_for(once ? Precision::F32 : k_.precision, w.type, w.name);
+ }
+ 
+ void Linears::add_norm(const std::string & name) {
+@@ -56,12 +55,22 @@
+     return y;
+ }
+ 
++// A product consumes its packed operands synchronously. Reuse their storage
++// across layers without sharing mutable buffers between concurrent callers.
++static std::vector<Packed> & scratch(size_t n) {
++    thread_local std::vector<Packed> buffers;
++    if (buffers.size() < n) buffers.resize(n);
++    return buffers;
++}
++
+ void Linears::apply_into(const std::string & weight, const std::vector<float> & x, int64_t rows, std::vector<float> & y) const {
+     const Layer & l = get(weight);
+     if ((int64_t) x.size() != rows * l.in) throw std::logic_error(weight + " was given input of another width");
+     y.resize((size_t) (rows * l.out));
+     count_macs((double) rows * l.in * l.out);
+-    k_.conv1d(x.data(), rows, l.w, l.bias.data(), 1, y.data());
++    Packed & w = scratch(1).front();
++    k_.pack(l.source, l.format, w);
++    k_.conv1d(x.data(), rows, w, l.bias.data(), 1, y.data());
+ }
+ 
+ void Linears::apply_group(const std::vector<float> & x, int64_t rows,
+@@ -69,13 +78,16 @@
+                           const RmsModulate * mod, std::vector<float> * work) const {
+     if (targets.size() == 0) return;
+     std::vector<LinearOut> outs;
++    auto & buffers = scratch(targets.size());
+     outs.reserve(targets.size());
+     for (const auto & [weight, y] : targets) {
+         const Layer & l = get(weight);
+         if ((int64_t) x.size() != rows * l.in) throw std::logic_error(weight + " was given input of another width");
+         y->resize((size_t) (rows * l.out));
+         count_macs((double) rows * l.in * l.out);
+-        outs.push_back({&l.w, l.bias.data(), y->data()});
++        Packed & w = buffers[outs.size()];
++        k_.pack(l.source, l.format, w);
++        outs.push_back({&w, l.bias.data(), y->data()});
+     }
+     float * work_ptr = nullptr;
+     // A layer that does not round its input takes the modulated rows from work, at any precision.
+--- a/src/linear.h
++++ b/src/linear.h
+@@ -11,7 +11,7 @@
+ 
+ namespace irodori {
+ 
+-/** A model's linear layers, each packed once for the kernels at their precision and applied to rows of activations. */
++/** A model's linear layers, packed on demand for the kernels at their precision and applied to rows of activations. */
+ class Linears {
+ public:
+     enum class Use { Once, EachStep };
+@@ -42,7 +42,8 @@
+ 
+ private:
+     struct Layer {
+-        Packed w;
++        Source source;
++        Format format;
+         std::vector<float> bias;  // zeros when the layer has none
+         int64_t in = 0, out = 0;
+     };
+--- a/src/kernels.h
++++ b/src/kernels.h
+@@ -64,6 +64,9 @@
+     int64_t in = 0, out = 0, k = 0;
+     const void * values = nullptr;  // into `store`, or into the file when the set reads it as it is
+     Pages<uint8_t> store;
++    void reserve(size_t bytes) {
++        if (!store || store.get_deleter().bytes < bytes) store = allocate_pages<uint8_t>(bytes);
++    }
+     std::vector<float> scales;    // int8: a scale per output channel and tap
+     std::vector<int32_t> sums;    // int8, AVX-512's layout: -128 times the sum of each such row's values
+ };
+--- a/src/kernels/plain.cpp
++++ b/src/kernels/plain.cpp
+@@ -59,7 +59,7 @@
+     if (format == Format::F32) throw std::logic_error("an F32 weight is packed from F32 alone");
+     std::vector<float> row((size_t) w.in);
+     if (format == Format::F16 || format == Format::BF16) {
+-        p.store = allocate_pages<uint8_t>((size_t) (rows * w.in) * 2);
++        p.reserve((size_t) (rows * w.in) * 2);
+         uint16_t * dst = reinterpret_cast<uint16_t *>(p.store.get());
+         for (int64_t r = 0; r < rows; r++) {
+             source_row(w, r / w.out, r % w.out, row.data());
+@@ -67,7 +67,7 @@
+         }
+     } else {
+         const int64_t padded = blocks(w.in) * kBlock;
+-        p.store = allocate_pages<uint8_t>((size_t) (rows * padded));
++        p.reserve((size_t) (rows * padded));
+         std::memset(p.store.get(), 0, (size_t) (rows * padded));
+         p.scales.resize((size_t) rows);
+         int8_t * dst = reinterpret_cast<int8_t *>(p.store.get());
+--- a/src/kernels/avx512-pack.cpp
++++ b/src/kernels/avx512-pack.cpp
+@@ -275,7 +275,7 @@
+     const int64_t ot = tiles(w.out), nb = w.in / kQ8Block;
+     const auto * src = static_cast<const Q8Block *>(w.data);
+     const size_t tile_bytes = (size_t) nb * sizeof(Q8Panel);
+-    p.store = allocate_pages<uint8_t>((size_t) ot * tile_bytes);
++    p.reserve((size_t) ot * tile_bytes);
+     parallel_for(ot, [&](int64_t tile) {
+         const int64_t first = tile * kCols, cols = std::min(kCols, w.out - first);
+         auto * dst = reinterpret_cast<Q8Panel *>(p.store.get() + (size_t) tile * tile_bytes);
+@@ -336,7 +336,7 @@
+     if (format == Format::F32 && w.type != DType::F32) throw std::logic_error("an F32 weight is packed from F32 alone");
+     const int64_t bytes = format == Format::F32 ? in * 4 : format == Format::F16 ? in * 2 : format == Format::BF16 ? in2 * 2 : padded;
+     const size_t panel_bytes = (size_t) (col_tile * bytes);
+-    p.store = allocate_pages<uint8_t>((size_t) (w.k * ot) * panel_bytes);
++    p.reserve((size_t) (w.k * ot) * panel_bytes);
+     if (format == Format::Int8) {
+         p.scales.assign((size_t) (w.k * ot * col_tile), 0.0f);
+         p.sums.assign(p.scales.size(), 0);

@@ -1,0 +1,64 @@
+--- a/src/text-encoder.cpp
++++ b/src/text-encoder.cpp
+@@ -65,14 +65,31 @@
+     count_macs(2.0 * keys * width);
+     parallel_for(heads, [&](int64_t h) {
+-        std::vector<float> w((size_t) n);
++        // Transpose only this head. Adjacent lanes score independent keys,
++        // keeping the original feature order in each dot product.
++        constexpr int64_t tile = 16;
++        const int64_t stride = (n + tile - 1) / tile * tile;
++        std::vector<float> kt((size_t) (stride * head_dim)), w((size_t) stride);
++        for (int64_t j = 0; j < n; j++) {
++            const float * kj = &k[(size_t) (j * width + h * head_dim)];
++            for (int64_t e = 0; e < head_dim; e++) kt[(size_t) (e * stride + j)] = kj[e];
++        }
+         for (int64_t r = 0; r < n; r++) {
+             const int64_t lo = std::max<int64_t>(0, r - window), hi = std::min(n - 1, r + window);
+             const float * qr = &q[(size_t) (r * width + h * head_dim)];
++            for (int64_t j = lo / tile * tile; j <= hi; j += tile) {
++                float dot[tile] = {};
++                for (int64_t e = 0; e < head_dim; e++) {
++                    // Match the original ordered Clang reduction (separate multiply and add).
++#ifdef __clang__
++#pragma clang fp contract(off)
++#endif
++                    const float * ke = &kt[(size_t) (e * stride + j)];
++                    for (int64_t i = 0; i < tile; i++) dot[i] += qr[e] * ke[i];
++                }
++                std::copy_n(dot, tile, w.data() + j);
++            }
+             float most = -INFINITY;
+             for (int64_t j = lo; j <= hi; j++) {
+-                const float * kj = &k[(size_t) (j * width + h * head_dim)];
+-                float s = 0;
+-                for (int64_t e = 0; e < head_dim; e++) s += qr[e] * kj[e];
+-                w[(size_t) j] = s * scale;
++                w[(size_t) j] *= scale;
+                 most = std::max(most, w[(size_t) j]);
+             }
+@@ -267,6 +284,6 @@
+         rope(k, n, heads_, head_dim, global ? cos_global : cos_local, global ? sin_global : sin_local);
+         attention(q, k, v, n, heads_, head_dim, global ? n : window_, y);
+-        const std::vector<float> o = layers.apply(b + "attn_out", y, n);
+-        for (size_t i = 0; i < x.size(); i++) x[i] += o[i];
++        layers.apply_into(b + "attn_out", y, n, h);
++        for (size_t i = 0; i < x.size(); i++) x[i] += h[i];
+ 
+         h = x;
+@@ -279,7 +296,12 @@
+             g = layers.apply(b + "ffn_gate", h, n);
+         }
+-        for (size_t i = 0; i < a.size(); i++) a[i] = 0.5f * a[i] * (1.0f + std::erf(a[i] * (float) M_SQRT1_2)) * g[i];
+-        const std::vector<float> d = layers.apply(b + "ffn_down", a, n);
+-        for (size_t i = 0; i < x.size(); i++) x[i] += d[i];
++        // Each gate is independent. Finish every range before ffn_down.
++        constexpr size_t chunk = 16384;
++        parallel_for((int64_t) ((a.size() + chunk - 1) / chunk), [&](int64_t part) {
++            const size_t begin = (size_t) part * chunk, end = std::min(begin + chunk, a.size());
++            for (size_t i = begin; i < end; i++) a[i] = 0.5f * a[i] * (1.0f + std::erf(a[i] * (float) M_SQRT1_2)) * g[i];
++        });
++        layers.apply_into(b + "ffn_down", a, n, h);
++        for (size_t i = 0; i < x.size(); i++) x[i] += h[i];
+         if (hidden && l + 1 < layers_) hidden((int) l + 1, x);
+     }

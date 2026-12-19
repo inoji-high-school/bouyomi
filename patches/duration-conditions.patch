@@ -1,0 +1,77 @@
+--- a/src/duration.cpp
++++ b/src/duration.cpp
+@@ -188,5 +188,5 @@
+ 
+ std::vector<float> Duration::token_frames(const std::vector<int32_t> & ids, const std::vector<float> & text, const float * summary,
+-                                          const std::vector<float> & caption, const std::vector<float> & style) const {
++                                          const std::vector<float> & caption, const std::vector<float> & style) {
+     const int64_t tokens = (int64_t) ids.size();
+     // The learned null speaker without a reference.
+@@ -219,13 +219,26 @@
+         return y;
+     };
++    // These three projected conditions are independent of the text. Keep one
++    // set per predictor, including the gate shared by every token of a layer.
++    if (speaker != last_.speaker || caption_mean != last_.caption || style_mean != last_.style) {
++        Conditions next{speaker, caption_mean, style_mean, {}};
++        next.layers.reserve((size_t) layers_);
++        for (int64_t i = 0; i < layers_; i++) {
++            const std::string b = "duration.blk." + std::to_string(i) + ".";
++            std::vector<float> mod = linears_.apply(b + "mod.weight", speaker, 1);
++            for (const auto & [name, condition] : {std::pair<const char *, const std::vector<float> *>{"caption_mod.weight", &caption_mean},
++                                                   {"style_mod.weight", &style_mean}}) {
++                if (condition->empty()) continue;
++                const std::vector<float> m = linears_.apply(b + name, *condition, 1);
++                for (size_t j = 0; j < mod.size(); j++) mod[j] += m[j];
++            }
++            for (int64_t c = 2 * dim; c < 3 * dim; c++) mod[(size_t) c] = std::tanh(mod[(size_t) c]);
++            next.layers.push_back(std::move(mod));
++        }
++        last_ = std::move(next);
++    }
+     for (int64_t i = 0; i < layers_; i++) {
+         const std::string b = "duration.blk." + std::to_string(i) + ".";
+-        std::vector<float> mod = linears_.apply(b + "mod.weight", speaker, 1);
+-        for (const auto & [name, condition] : {std::pair<const char *, const std::vector<float> *>{"caption_mod.weight", &caption_mean},
+-                                               {"style_mod.weight", &style_mean}}) {
+-            if (condition->empty()) continue;
+-            const std::vector<float> m = linears_.apply(b + name, *condition, 1);
+-            for (size_t j = 0; j < mod.size(); j++) mod[j] += m[j];
+-        }
++        const auto & mod = last_.layers[(size_t) i];
+         std::vector<float> x = rms(h, tokens, b + "norm");
+         for (int64_t r = 0; r < tokens; r++) {
+@@ -240,5 +253,5 @@
+         const std::vector<float> d = linears_.apply(b + "ffn_down", a, tokens);
+         for (int64_t r = 0; r < tokens; r++) {
+-            for (int64_t c = 0; c < dim; c++) h[(size_t) (r * dim + c)] += d[(size_t) (r * dim + c)] * std::tanh(mod[(size_t) (2 * dim + c)]);
++            for (int64_t c = 0; c < dim; c++) h[(size_t) (r * dim + c)] += d[(size_t) (r * dim + c)] * mod[(size_t) (2 * dim + c)];
+         }
+     }
+--- a/src/duration.h
++++ b/src/duration.h
+@@ -71,5 +71,5 @@
+      */
+     std::vector<float> token_frames(const std::vector<int32_t> & ids, const std::vector<float> & text, const float * summary,
+-                                    const std::vector<float> & caption = {}, const std::vector<float> & style = {}) const;
++                                    const std::vector<float> & caption = {}, const std::vector<float> & style = {});
+ 
+     /** The frames summed in float32 one after another, as the runtime sums them. */
+@@ -92,4 +92,8 @@
+     const Gguf & m_;
+     Linears linears_;
++    struct Conditions {
++        std::vector<float> speaker, caption, style;
++        std::vector<std::vector<float>> layers;
++    } last_;
+     std::vector<float> null_speaker_;
+     std::vector<int32_t> opens_, closes_;
+--- a/tests/voice-check.cpp
++++ b/tests/voice-check.cpp
+@@ -43,5 +43,5 @@
+         const Gguf model(argv[1]);
+         const LatentEncoder speaker(model, kernels, "speaker");
+-        const Duration duration(model, kernels);
++        Duration duration(model, kernels);
+         const TextEncoder text(model, kernels);
+         std::optional<LatentEncoder> prefix;

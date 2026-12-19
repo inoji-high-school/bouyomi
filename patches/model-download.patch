@@ -1,0 +1,48 @@
+--- a/tools/models.cpp
++++ b/tools/models.cpp
+@@ -176,9 +176,12 @@
+     const std::string url = "https://huggingface.co/" + c.model->repository + "/resolve/" + c.model->revision + "/" + file.file;
+     if (size_or_zero(part) > file.size) fs::remove(part, e);
+-    const uint64_t offset = size_or_zero(part);
+-    std::fprintf(stderr, "fetching %s, %s (%.2f GB), from %s into %s\n", name.c_str(), file.file.c_str(), file.size / 1e9, url.c_str(),
+-                 path.parent_path().c_str());
+-    if (offset > 0) std::fprintf(stderr, "resuming at %s of %s\n", megabytes(offset).c_str(), megabytes(file.size).c_str());
+-    if (offset < file.size) {
++    const char * mode = name == "irodori-tts-v5-pdd2" ? "--turbo / --pdd 2" :
++                        name == "irodori-tts-v5-mf" ? "MF" : name.c_str();
++    std::fprintf(stderr, "%s 用のモデルが未取得です。約%.2f GB を自動でダウンロードし、完了後に処理を続けます。\n",
++                 mode, file.size / 1e9);
++    for (int attempt = 1; attempt <= 4; ++attempt) {
++        const uint64_t offset = size_or_zero(part);
++        if (offset >= file.size) break;
++        if (offset > 0) std::fprintf(stderr, "%s から再開します。\n", megabytes(offset).c_str());
+         // The system's curl, so that its certificates and proxies apply and this program links no TLS library; it
+         // appends to the partial file from where it stops.
+@@ -203,7 +206,19 @@
+         running = false;
+         progress.join();
++        if (attempt < 4 && f.code == 33 && offset > 0) {
++            fs::remove(part);
++            std::fprintf(stderr, "途中から取得できないため、最初から取得します。\n");
++            continue;
++        }
++        if (attempt < 4 && (f.code == 18 || f.code == 28 || f.code == 56 || f.code == 92 ||
++                            (f.code == 0 && size_or_zero(part) < file.size))) {
++            std::fprintf(stderr, "転送が中断しました。再試行します（%d/4）。\n", attempt + 1);
++            std::this_thread::sleep_for(std::chrono::seconds(1 << (attempt - 1)));
++            continue;
++        }
+         if (f.code != 0) {
+-            throw std::runtime_error("fetching " + url + " failed with curl's exit code " + std::to_string(f.code) + "; the same command resumes it");
++            throw std::runtime_error(name + " の転送に失敗しました（curl 終了コード " + std::to_string(f.code) + "）。");
+         }
++        break;
+     }
+     const uint64_t done = size_or_zero(part);
+@@ -218,5 +233,5 @@
+     fs::rename(part, path, e);
+     if (e) throw std::runtime_error("cannot rename " + part.string() + ": " + e.message());
+-    std::fprintf(stderr, "fetched %s and checked its SHA-256\n", name.c_str());
++    std::fprintf(stderr, "%s のダウンロードと SHA-256 の確認が終わりました。\n", name.c_str());
+     return path;
+ }

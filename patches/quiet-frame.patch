@@ -1,0 +1,136 @@
+--- a/src/synthesizer.h
++++ b/src/synthesizer.h
+@@ -57,5 +57,8 @@
+ };
+ 
++enum class PauseRepair { Off, Keep, Trim };
++
+ struct Request {
++    PauseRepair repair = PauseRepair::Off;
+     std::optional<Retake> retake;
+     std::string text;
+--- a/tools/worker.cpp
++++ b/tools/worker.cpp
+@@ -344,4 +344,12 @@
+                 if (key != "type" && key != "id" && key != "text" && key != "sample_rate") values[key] = value;
+             }
++            PauseRepair repair = PauseRepair::Off;
++            if (auto it = values.find("repair_pauses"); it != values.end()) {
++                const auto mode = std::get_if<std::string>(&it->second);
++                if (!mode || (*mode != "trim" && *mode != "keep"))
++                    throw RequestError("invalid_argument", "expected trim or keep", "repair_pauses");
++                repair = *mode == "trim" ? PauseRepair::Trim : PauseRepair::Keep;
++                values.erase(it);
++            }
+             const auto voice = values.find("voice");
+             if (voice == values.end() || !std::holds_alternative<std::string>(voice->second)) {
+@@ -352,4 +360,5 @@
+             const uint64_t drawn = ((uint64_t) device() << 32 | device()) & ((1ull << 53) - 1);
+             Request r = options.request(std::get<std::string>(*text), values, drawn);
++            r.repair = repair;
+             // The audio of the chunks, where they hold some, is the speech the synthesis continues.
+             if (chunks && !chunks->pcm.empty()) {
+--- a/src/synthesizer.cpp
++++ b/src/synthesizer.cpp
+@@ -1,3 +1,4 @@
+ #include "synthesizer.h"
++#include "wav.h"
+ 
+ #include <algorithm>
+@@ -184,4 +185,69 @@
+     if (!encoder_) encoder_.emplace(m_, k_);
+     return encoder_->encode(audio, last(total));
++}
++
++// Use the same 10 ms activity threshold as the file renderer, before repairing
++// the audio. A repaired last transient must not move the start of the next line.
++static std::pair<int, int> trim_bounds(const std::vector<float> & wave, int size) {
++    constexpr int frame = 480;
++    int first = -1, last = -1;
++    for (int i = 0; i + frame <= size; i += frame) {
++        double sum = 0;
++        for (int j = i; j < i + frame; ++j) {
++            const double sample = pcm16(wave[j]) / 32768.;
++            sum += sample * sample;
++        }
++        if (sum > frame * 1.584893192461114e-5) {
++            if (first < 0) first = i;
++            last = i;
++        }
++    }
++    if (first < 0) throw RequestError("invalid_argument", "no active speech", "repair_pauses");
++    return {std::max(0, first - 7 * frame), std::min(size, last + 11 * frame)};
++}
++
++static void repair_pauses(Codec & codec, const Request & r, const std::vector<float> & x, int dim,
++                          std::vector<float> & wave) {
++    const int hop = codec.hop();
++    constexpr int bin = 240, bins = 8;
++    const int count = int(wave.size() / bin);
++    auto level = [](const std::vector<float> & wave, int j) {
++        double energy = 0;
++        for (int i = j * bin; i < (j + 1) * bin; ++i) energy += wave[i] * wave[i];
++        return 10 * std::log10(energy / bin + 1e-12);
++    };
++    std::vector<double> db(count);
++    for (int j = 0; j < count; ++j) db[j] = level(wave, j);
++    auto peak = [&](int a, int b) { return *std::max_element(db.begin() + a, db.begin() + b); };
++    for (int j = bins; j + 24 <= count; ++j) {
++        // A brief rebound after quiet. Require a longer preceding gap away from the end.
++        const double top = peak(j, j + 3);
++        if (top < -46 || top > -29 || db[j] < top - 5 || db[j] - db[j - 1] < 7) continue;
++        if (peak(j - 2, j) > -47 || peak(j + 6, j + 12) > -51 || peak(j + 4, j + 6) > top - 9) continue;
++        if (j + 40 < count && peak(j - bins, j) > -48) continue;
++
++        // Borrow one or two quiet frames from the same line, never a zero vector.
++        const int a = j / bins, b = (j + 3) / bins, src = a + 2;
++        if ((src + b - a + 1) * bins > count || peak(src * bins, (src + b - a + 1) * bins) > -49) continue;
++        if (j - a * bins > 2 && peak(a * bins, j) > -42) continue;
++        const int left = std::max(0, a - 1 - codec.reach());
++        const int right = std::min(count / bins, a + 2 + codec.reach());
++        std::vector<float> part(x.begin() + left * dim, x.begin() + right * dim);
++        std::copy_n(x.begin() + src * dim, (b - a + 1) * dim, part.begin() + (a - left) * dim);
++        const auto alt = codec.decode(part, nullptr, nullptr, r.cancelled);
++        if (alt.empty()) return;
++        const int local = j - left * bins;
++        double high = -150;
++        for (int w = local; w < local + 7; ++w) high = std::max(high, level(alt, w));
++        if (high > top - 10) continue;
++
++        // Crossfade within 45 ms, leaving all other samples intact.
++        for (int i = -bin; i < hop; ++i) {
++            const double weight = std::min({1., (i + bin) / double(bin), (hop - i) / (2. * bin)});
++            float & y = wave[j * bin + i];
++            y += float(weight * (alt[local * bin + i] - y));
++        }
++        j += 11;
++    }
+ }
+ 
+@@ -440,5 +506,25 @@
+         };
+     }
+-    out.samples = codec.decode(x, nullptr, emit, r.cancelled);
++    if (r.repair == PauseRepair::Off) {
++        out.samples = codec.decode(x, nullptr, emit, r.cancelled);
++    } else {
++        if (hop != 1920 || sample_rate_ != 48000 || r.retake || r.preceding)
++            throw RequestError("invalid_argument", "expected standalone 48 kHz speech", "repair_pauses");
++        out.samples = codec.decode(x, nullptr, nullptr, r.cancelled);
++        if (r.cancelled && r.cancelled()) return {};
++        if (samples > (int64_t) out.samples.size()) throw std::runtime_error("short codec output");
++        out.samples.resize(samples);
++        int left = 0, right = int(samples);
++        if (r.repair == PauseRepair::Trim) {
++            const auto bounds = trim_bounds(out.samples, right);
++            left = bounds.first;
++            right = bounds.second;
++        }
++        repair_pauses(codec, r, x, latent_dim_, out.samples);
++        if (r.cancelled && r.cancelled()) return {};
++        if (left) out.samples.erase(out.samples.begin(), out.samples.begin() + left);
++        samples = right - left;
++        if (emit) emit(out.samples.data(), samples);
++    }
+     if (skip > 0) out.samples.erase(out.samples.begin(), out.samples.begin() + (std::ptrdiff_t) std::min<int64_t>(skip, (int64_t) out.samples.size()));
+     if (low_memory_) {

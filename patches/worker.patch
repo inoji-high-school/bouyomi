@@ -1,0 +1,69 @@
+--- a/skills/irodori-cpu/scripts/irodori_worker.py
++++ b/skills/irodori-cpu/scripts/irodori_worker.py
+@@ -17,18 +17,30 @@
+
+
+ class Worker:
+-    def __init__(self, command):
+-        self.process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, encoding="utf-8", bufsize=1)
+-        ready = json.loads(self.process.stdout.readline() or '{"type":"fatal","error":{"message":"the worker exited"}}')
+-        if ready["type"] != "ready":
+-            sys.exit(f"the worker did not start: {ready.get('error', ready)}")
+-        self.rate = ready["model"]["sample_rate"]
+-        self.count = 0
++    def __init__(self, command, *, pack_int8=False):
++        env = dict(os.environ, BOUYOMI_PACK_INT8="1") if pack_int8 else None
++        self.process = subprocess.Popen(command, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, encoding="utf-8", bufsize=1)
++        try:
++            ready = json.loads(self.process.stdout.readline() or '{"type":"fatal","error":{"message":"the worker exited"}}')
++            if ready["type"] != "ready":
++                sys.exit(f"the worker did not start: {ready.get('error', ready)}")
++            self.rate = ready["model"]["sample_rate"]
++            self.count = 0
++        except BaseException:
++            self.close()
++            raise
+
+-    def speak(self, text, voice, **options):
++    def speak(self, text, voice, *, previous=None, on_chunk=None, **options):
+         """The 16-bit samples of text, or the worker's error; options are the request's (seed, voice_caption, ...)."""
+         self.count += 1
+         request = {"type": "synthesize", "id": str(self.count), "text": text, "voice": voice, **options}
++        if previous is not None:
++            original_text, audio = previous
++            request.update(original_text=original_text, sample_rate=self.rate)
++            for seq, start in enumerate(range(0, len(audio), 48000)):
++                chunk = base64.b64encode(audio[start:start + 48000]).decode("ascii")
++                line = {"type": "chunk", "id": request["id"], "seq": seq, "pcm": chunk}
++                self.process.stdin.write(json.dumps(line) + "\n")
+         self.process.stdin.write(json.dumps(request, ensure_ascii=False) + "\n")
+         self.process.stdin.flush()
+         pcm = bytearray()
+@@ -40,15 +52,24 @@
+             if answer.get("id") != str(self.count):
+                 continue
+             if answer["type"] == "chunk":
+-                pcm += base64.b64decode(answer["pcm"])
++                chunk = base64.b64decode(answer["pcm"])
++                if on_chunk is None:
++                    pcm += chunk
++                else:
++                    on_chunk(chunk)
+             elif answer["type"] == "end":
++                self.last_stages = answer["stages"]
+                 return bytes(pcm), None
+             elif answer["type"] == "error":
+                 return None, answer["error"]
+
+     def close(self):
+-        self.process.stdin.close()
+-        self.process.wait()
++        # An interrupted request may still be filling stdout. Reap our own
++        # worker before closing the pipes so neither side waits on the other.
++        if sys.exc_info()[0] is not None and self.process.poll() is None:
++            self.process.kill()
++        with self.process:
++            self.process.stdin.close()
+
+
+ def write_wav(path, rate, pcm):

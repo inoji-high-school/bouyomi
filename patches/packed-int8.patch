@@ -1,0 +1,82 @@
+--- a/src/linear.cpp
++++ b/src/linear.cpp
+@@ -1,5 +1,6 @@
+ #include "linear.h"
+ 
++#include <cstdlib>
+ #include <stdexcept>
+ 
+ #include "stages.h"
+@@ -37,6 +38,16 @@
+     l.format = format_for(once ? Precision::F32 : k_.precision, w.type, w.name);
+ }
+ 
++void Linears::add_step(const std::string & weight) {
++    const Tensor & w = m_.tensor(weight);
++    add(w, nullptr);
++    Layer & l = packed_->layers.at(weight);
++    if (l.format == Format::Int8 && std::getenv("BOUYOMI_PACK_INT8")) {
++        k_.pack(l.source, l.format, l.resident);
++        if (l.resident.values != w.data) m_.release(w);
++    }
++}
++
+ void Linears::add_norm(const std::string & name) {
+     const Tensor & t = m_.tensor(name);
+     const float * p = t.f32();
+@@ -68,6 +79,10 @@
+     if ((int64_t) x.size() != rows * l.in) throw std::logic_error(weight + " was given input of another width");
+     y.resize((size_t) (rows * l.out));
+     count_macs((double) rows * l.in * l.out);
++    if (l.resident.values) {
++        k_.conv1d(x.data(), rows, l.resident, l.bias.data(), 1, y.data());
++        return;
++    }
+     Packed & w = scratch(1).front();
+     k_.pack(l.source, l.format, w);
+     k_.conv1d(x.data(), rows, w, l.bias.data(), 1, y.data());
+@@ -85,6 +100,10 @@
+         if ((int64_t) x.size() != rows * l.in) throw std::logic_error(weight + " was given input of another width");
+         y->resize((size_t) (rows * l.out));
+         count_macs((double) rows * l.in * l.out);
++        if (l.resident.values) {
++            outs.push_back({&l.resident, l.bias.data(), y->data()});
++            continue;
++        }
+         Packed & w = buffers[outs.size()];
+         k_.pack(l.source, l.format, w);
+         outs.push_back({&w, l.bias.data(), y->data()});
+--- a/src/linear.h
++++ b/src/linear.h
+@@ -22,6 +22,7 @@
+     /** The layer whose weight, ne = [in, out], is the tensor `weight`, with the tensor `bias` or none. */
+     void add(const std::string & weight, const std::string & bias = "");
+     void add(const Tensor & weight, const Tensor * bias);
++    void add_step(const std::string & weight);
+ 
+     /** Copies an F32 norm vector out of the file while packing adjacent layers so later requests never re-fault it. */
+     void add_norm(const std::string & name);
+@@ -42,6 +43,7 @@
+ 
+ private:
+     struct Layer {
++        Packed resident;
+         Source source;
+         Format format;
+         std::vector<float> bias;  // zeros when the layer has none
+--- a/src/dit.cpp
++++ b/src/dit.cpp
+@@ -92,8 +92,11 @@
+     }
+     for (int64_t i = 0; i < layers_; i++) {
+         const std::string b = "dit.blk." + std::to_string(i) + ".";
+-        for (const char * w : {"attn_q", "attn_k", "attn_v", "attn_o", "attn_gate", "attn_k_text", "attn_v_text", "attn_k_speaker",
+-                               "attn_v_speaker", "ffn_gate", "ffn_up", "ffn_down"}) {
++        // Reuse packed weights across sampling steps. Condition projections already cache their outputs.
++        for (const char * w : {"attn_q", "attn_k", "attn_v", "attn_o", "attn_gate", "ffn_gate", "ffn_up", "ffn_down"}) {
++            linears_.add_step(b + w);
++        }
++        for (const char * w : {"attn_k_text", "attn_v_text", "attn_k_speaker", "attn_v_speaker"}) {
+             linears_.add(b + w);
+         }
+         for (const char * w : {"attn_k_caption", "attn_v_caption", "attn_k_style", "attn_v_style"}) {

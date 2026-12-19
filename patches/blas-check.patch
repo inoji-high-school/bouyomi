@@ -1,0 +1,67 @@
+--- a/tests/kernels-check.cpp
++++ b/tests/kernels-check.cpp
+@@ -106,6 +106,7 @@
+ }
+ 
+ bool check_attention(const Kernels & fast, const Kernels & plain) {
++    const bool exact = std::string(fast.name) == "openblas" || std::string(fast.name) == "accelerate";
+     std::mt19937 g(11);
+     std::normal_distribution<float> unit(0.0f, 1.0f);
+     constexpr int64_t heads = 3;
+@@ -124,7 +125,7 @@
+             fast.attention(q.data(), nq, &seg, 1, heads, dim, scale, y.data());
+             plain.attention(q.data(), nq, &seg, 1, heads, dim, scale, ref.data());
+             const double d = snr(y, ref);
+-            if (!(d >= 100)) {
++            if (!(d >= 100) || (exact && y != ref)) {
+                 std::printf("attention dim %lld, %d queries, %d keys FAILED SNR %.1f dB\n", (long long) dim, nq, nk, d);
+                 ok = false;
+             }
+@@ -144,7 +145,7 @@
+             fast.attention(q.data(), nq, segs, 3, heads, dim, scale, y.data());
+             plain.attention(q.data(), nq, segs, 3, heads, dim, scale, ref.data());
+             const double d = snr(y, ref);
+-            if (!(d >= 100)) {
++            if (!(d >= 100) || (exact && y != ref)) {
+                 std::printf("attention segments dim %lld FAILED SNR %.1f dB\n", (long long) dim, d);
+                 ok = false;
+             }
+@@ -195,6 +196,38 @@
+             Kernels fast = kernels_at(set.kernels(), p);
+             const Kernels & plain = plain_kernels();
+             if (p == Precision::F32) {
++                if (std::string(fast.name) == "accelerate" || std::string(fast.name) == "openblas") {
++                    // Cross the 64K conversion boundary and check the intermediate half rounding.
++                    auto source = weight(DType::Q8_0, kQ8Block, 2049, 1, g);
++                    Packed packed;
++                    fast.pack(source.source, Format::F16, packed);
++                    const auto *values = static_cast<const float *>(packed.values);
++                    bool equal = true;
++                    for (const auto &block : source.q8) {
++                        const float scale = f16_to_f32(block.d);
++                        for (auto q : block.q) {
++                            const float expected = f16_to_f32(f16_bits(scale * q));
++                            if (*values++ != expected) equal = false;
++                        }
++                    }
++                    std::printf("Q8 conversion %s\n", equal ? "ok" : "FAILED");
++                    ok = ok && equal;
++                    std::mt19937 seed(42);
++                    std::normal_distribution<float> sample;
++                    bool same = true;
++                    for (int n : {1, 16383, 16384, 16385, 65539}) {
++                        std::vector<float> x(n), y(n);
++                        for (int i = 0; i < n; ++i) { x[i] = sample(seed); y[i] = sample(seed); }
++                        for (auto gate : {&Kernels::swiglu, &Kernels::sigmoid_gate}) {
++                            auto a = x, b = x;
++                            (fast.*gate)(a.data(), y.data(), n);
++                            (plain.*gate)(b.data(), y.data(), n);
++                            same = same && a == b;
++                        }
++                    }
++                    std::printf("parallel gates %s\n", same ? "ok" : "FAILED");
++                    ok = ok && same;
++                }
+                 std::vector<float> ta(4097), tb(4097);
+                 for (size_t i = 0; i < ta.size(); i++) ta[i] = tb[i] = -8.0f + 16.0f * (float) i / (float) (ta.size() - 1);
+                 for (float v : {-100.0f, -20.0f, -0.500001f, -0.5f, -0.499999f, -0.0f, 0.0f, 0.499999f, 0.5f, 0.500001f, 20.0f, 100.0f}) {

@@ -1,0 +1,125 @@
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -156,7 +156,7 @@
+         set_source_files_properties(src/kernels/dispatch.cpp PROPERTIES COMPILE_DEFINITIONS IRODORI_SME)
+     endif()
+     if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+-        set_source_files_properties(src/kernels/plain.cpp PROPERTIES COMPILE_OPTIONS "-ffp-contract=off")
++        set_source_files_properties(src/kernels/plain.cpp src/kernels/blas.cpp PROPERTIES COMPILE_OPTIONS "-ffp-contract=fast")
+     endif()
+ endif()
+ target_include_directories(irodori PUBLIC src)
+@@ -241,3 +241,24 @@
+ target_link_libraries(opus-check PRIVATE irodori)
+ add_executable(audio-check tests/audio-check.cpp)
+ target_link_libraries(audio-check PRIVATE irodori)
++
++option(IRODORI_USE_BLAS "Build the BLAS kernel set" ON)
++if(IRODORI_USE_BLAS)
++    target_compile_definitions(irodori PRIVATE IRODORI_USE_BLAS)
++    target_sources(irodori PRIVATE src/kernels/blas.cpp)
++    if(APPLE)
++        target_link_libraries(irodori PUBLIC "-framework Accelerate")
++    else()
++        set(BLA_VENDOR OpenBLAS)
++        find_package(BLAS QUIET)
++        find_path(CBLAS_INCLUDE_DIR cblas.h PATH_SUFFIXES openblas)
++        if(NOT BLAS_FOUND OR NOT CBLAS_INCLUDE_DIR)
++            message(FATAL_ERROR
++                "OpenBLAS and cblas.h are required. On Ubuntu, install libopenblas-dev "
++                "(sudo apt install libopenblas-dev), then rerun ./build.sh. "
++                "See ${CMAKE_BINARY_DIR}/CMakeFiles/CMakeConfigureLog.yaml for details.")
++        endif()
++        target_include_directories(irodori PRIVATE "${CBLAS_INCLUDE_DIR}")
++        target_link_libraries(irodori PUBLIC BLAS::BLAS)
++    endif()
++endif()
+--- a/src/kernels.h
++++ b/src/kernels.h
+@@ -198,6 +198,7 @@
+ 
+     /** Which of attention and attention_bf16 the DiT runs (kernels_at()). */
+     Precision attention_precision = Precision::F32;
++    bool direct_residual = false;
+ };
+ 
+ const Kernels & plain_kernels();
+--- a/src/kernels/dispatch.cpp
++++ b/src/kernels/dispatch.cpp
+@@ -24,6 +24,8 @@
+ 
+ namespace irodori {
+ 
++const Kernels & blas_kernels();
++
+ #if defined(__x86_64__)
+ #if defined(__linux__)
+ const Kernels & amx_kernels();
+@@ -112,6 +114,14 @@
+ 
+ [[maybe_unused]] bool uses(const Precisions & p, Precision q) { return p.dit == q || p.codec == q || p.attention == q; }
+ 
++#if defined(IRODORI_USE_BLAS)
++Fit blas_fit(const Precisions & p, std::string & note) {
++    note = "SGEMM requires f32";
++    return p.dit == Precision::F32 && p.codec == Precision::F32 && p.attention == Precision::F32
++        ? Fit::Runs : Fit::LacksSet;
++}
++#endif
++
+ Fit plain_fit(const Precisions &, std::string & note) {
+     note = "it runs anywhere";
+     return Fit::Runs;
+@@ -297,6 +307,11 @@
+         {"avx512", avx512_fit, avx512_kernels},
+         {"avx512-vnni", avx512_vnni_fit, avx512_vnni_kernels},
+         {"avx512-skx", avx512_skx_fit, avx512_skx_kernels},
++#endif
++#if defined(IRODORI_USE_BLAS)
++        {blas_kernels().name, blas_fit, blas_kernels},
++#endif
++#if defined(__x86_64__)
+         {"avx-vnni", avx_vnni_fit, avx_vnni_kernels},
+         {"avx2", avx2_fit, avx2_kernels},
+ #endif
+--- a/src/kernels/plain.cpp
++++ b/src/kernels/plain.cpp
+@@ -8,6 +8,7 @@
+ #include "gguf.h"
+ #include "kernels.h"
+ #include "numeric.h"
++#include "parallel.h"
+ #include "spectral.h"
+ #include "upsample.h"
+ 
+@@ -337,8 +338,8 @@
+     for (int s = 0; s < n_segs; s++) n_kv += segs[s].len;
+     // A segment's scale multiplies its keys and values, as the official code scales the speaker's, before they are
+     // used; scaling the scores and weights instead is the same in exact arithmetic but not in float32.
+-    std::vector<float> w((size_t) n_kv), scaled((size_t) head_dim);
+-    for (int64_t h = 0; h < heads; h++) {
++    parallel_for(heads, [&](int64_t h) {
++        std::vector<float> w((size_t) n_kv), scaled((size_t) head_dim);
+         for (int64_t r = 0; r < n_q; r++) {
+             const float * qr = q + r * width + h * head_dim;
+             float most = -INFINITY;
+@@ -370,7 +371,7 @@
+                 }
+             }
+         }
+-    }
++    });
+ }
+ 
+ // attention with q (scaled), k, v and the softmax's weights rounded to BF16, as the AVX-512 set's vdpbf16ps takes them.
+--- a/src/codec-conv.cpp
++++ b/src/codec-conv.cpp
+@@ -45,7 +45,7 @@
+     // An upsampling's products hold twice its taps' values: 7 MiB more at int8 for blk.1 to blk.3, and 27 for blk.0's
+     // 1536 channels, whose multiply-adds are a tenth of theirs.
+     constexpr int64_t upsample_most = 768;
+-    if (use == Use::Residual && k == spectral::kWidth && in == out && spectral::takes(in) && in <= spectral_most) {
++    if (!kernels.direct_residual && use == Use::Residual && k == spectral::kWidth && in == out && spectral::takes(in) && in <= spectral_most) {
+         const auto inputs = [&](int bin) { return spectral::is_real(bin) ? in : 2 * in; };
+         spectrum = pack_all(kernels, spectral::weights(source), inputs, out, computed, in_place);
+     } else if (use == Use::Upsampling && kernels.upsample && weight.type == DType::F32 && k % 4 == 0 && in <= upsample_most) {

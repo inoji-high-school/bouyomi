@@ -1,0 +1,98 @@
+--- a/tools/worker.cpp
++++ b/tools/worker.cpp
+@@ -8,6 +8,9 @@
+ #include "worker.h"
+
+ #include <algorithm>
++#include <atomic>
++#include <cstdlib>
++#include <poll.h>
+ #include <climits>
+ #include <cmath>
+ #include <condition_variable>
+@@ -245,6 +248,9 @@
+     std::optional<Lanes> lanes;
+     if (o.parallel > 1) lanes.emplace(synth, o.parallel, lane_threads(o.parallel));
+     write_line("{\"type\":\"ready\",\"protocol\":4" + information + "}");
++    // Only the exclusive resident lease guarantees that no second synthesis
++    // can arrive until the current client has finished or cancelled.
++    const bool resident = !lanes && std::getenv("BOUYOMI_RESIDENT_CANCEL");
+     std::random_device device;
+     // The requests collecting chunks, and the ids of those answered while they did, whose later chunks are dropped up
+     // to their synthesize, which frees the id, or a chunk 0, which starts a new request under it.
+@@ -271,7 +277,9 @@
+             const std::string kind = std::get<std::string>(*type);
+             if (kind == "cancel") {
+                 // A request collecting chunks ends at once; the others have had their answer, as requests run in turn.
+-                if (collecting.erase(id)) {
++                if (resident && id == "bouyomi-stop") {
++                    write_line("{\"type\":\"cancelled\",\"id\":\"bouyomi-stop\"}");
++                } else if (collecting.erase(id)) {
+                     dropping.insert(id);
+                     write_line("{\"type\":\"cancelled\",\"id\":" + json_string(id) + "}");
+                 }
+@@ -351,6 +359,16 @@
+                 preceding->sample_rate = sample_rate;
+                 r.preceding = std::move(preceding);
+             }
++            std::atomic<bool> stopped{false};
++            if (resident) {
++                // Codec callbacks may run on pool threads. Leave the cancel
++                // line for the main loop to acknowledge after all output.
++                r.cancelled = [&stopped] {
++                    pollfd input{0, POLLIN, 0};
++                    if (poll(&input, 1, 0) > 0) stopped = true;
++                    return stopped.load();
++                };
++            }
+             Job job{id, std::move(r), &found->second, found->first == "none"};
+             if (lanes) lanes->push(std::move(job));
+             else speak(synth, job);
+--- a/src/sampler.h
++++ b/src/sampler.h
+@@ -103,7 +103,7 @@
+ private:
+     static float tag_coefficient(const Guidance & g, float t);
+     std::vector<float> velocity_at(const Dit::Prepared & p, const std::vector<float> & x, int64_t frames, float first, float t, float t_next,
+-                                   int step, const Guidance & g, bool tags, std::vector<float> * out);
++                                   int step, const Guidance & g, bool tags, std::vector<float> * out, const std::function<bool()> & cancelled = nullptr);
+
+     Dit & dit_;
+     SamplerConfig config_;
+--- a/src/sampler.cpp
++++ b/src/sampler.cpp
+@@ -290,10 +290,22 @@
+ }
+
+ std::vector<float> Sampler::velocity_at(const Dit::Prepared & p, const std::vector<float> & x, int64_t frames, float first, float t, float t_next,
+-                                        int step, const Guidance & g, bool tags, std::vector<float> * out) {
++                                        int step, const Guidance & g, bool tags, std::vector<float> * out, const std::function<bool()> & cancelled) {
+     std::vector<float> scales;
+     const std::vector<Branch> b = branches(step, t, g, tags, &scales);
+-    std::vector<float> v = dit_.velocity(x, frames, {t, t - t_next, step}, p, b, scale_at(g, first, t));
++    // Reuse the synchronous block callback. Stop at a completed layer before
++    // running the rest of a long step, without publishing partial velocities.
++    struct Cancelled {};
++    Dit::Block check;
++    if (cancelled) check = [&](int, const std::vector<float> &) {
++        if (cancelled()) throw Cancelled{};
++    };
++    std::vector<float> v;
++    try {
++        v = dit_.velocity(x, frames, {t, t - t_next, step}, p, b, scale_at(g, first, t), check);
++    } catch (const Cancelled &) {
++        return {};
++    }
+     if (out) *out = v;
+     const size_t n = x.size();
+     if (b.size() > 1) {
+@@ -325,7 +337,8 @@
+     for (int i = 0; i < steps; i++) {
+         if (cancelled && cancelled()) return {};
+         const float next = sampler_time(config_, steps, g.sway, i + 1);
+-        const std::vector<float> v = velocity_at(p, x, frames, first, t, next, i, g, tags, nullptr);
++        const std::vector<float> v = velocity_at(p, x, frames, first, t, next, i, g, tags, nullptr, cancelled);
++        if (v.empty()) return {};
+         const float dt = next - t;
+         for (size_t j = 0; j < x.size(); j++) x[j] = x[j] + v[j] * dt;
+         t = next;

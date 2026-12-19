@@ -1,0 +1,88 @@
+--- a/src/linear.cpp
++++ b/src/linear.cpp
+@@ -39,9 +39,18 @@
+ }
+ 
++bool Linears::pack_text(bool ffn) {
++    // Overlapping resident requests use an unpacked worker to bound memory.
++    static const std::string mode = [] {
++        const char * flag = std::getenv("BOUYOMI_PACK_TEXT");
++        return flag && std::getenv("BOUYOMI_PACK_INT8") ? flag : "";
++    }();
++    return mode == "1" || (!ffn && mode == "attention");
++}
++
+ void Linears::add_step(const std::string & weight) {
+     const Tensor & w = m_.tensor(weight);
+     add(w, nullptr);
+     Layer & l = packed_->layers.at(weight);
+-    if (l.format == Format::Int8 && std::getenv("BOUYOMI_PACK_INT8")) {
++    if ((use_ == Use::Once || l.format == Format::Int8) && std::getenv("BOUYOMI_PACK_INT8")) {
+         k_.pack(l.source, l.format, l.resident);
+         if (l.resident.values != w.data) m_.release(w);
+--- a/src/linear.h
++++ b/src/linear.h
+@@ -23,4 +23,5 @@
+     void add(const std::string & weight, const std::string & bias = "");
+     void add(const Tensor & weight, const Tensor * bias);
++    static bool pack_text(bool ffn = false);
+     void add_step(const std::string & weight);
+ 
+--- a/src/dit.cpp
++++ b/src/dit.cpp
+@@ -97,7 +97,10 @@
+             linears_.add_step(b + w);
+         }
+-        for (const char * w : {"attn_k_text", "attn_v_text", "attn_k_speaker", "attn_v_speaker"}) {
+-            linears_.add(b + w);
+-        }
++        // Text changes every line. Speaker and style projections already reuse their outputs.
++        for (const char * w : {"attn_k_text", "attn_v_text"}) {
++            if (Linears::pack_text()) linears_.add_step(b + w);
++            else linears_.add(b + w);
++        }
++        for (const char * w : {"attn_k_speaker", "attn_v_speaker"}) linears_.add(b + w);
+         for (const char * w : {"attn_k_caption", "attn_v_caption", "attn_k_style", "attn_v_style"}) {
+             if (m_.has_tensor(b + w)) linears_.add(b + w);
+--- a/src/text-encoder.cpp
++++ b/src/text-encoder.cpp
+@@ -134,5 +134,8 @@
+     const std::string b = backbone + "blk." + std::to_string(l) + ".";
+     if (l > 0) linears.add_norm(b + "attn_norm");
+-    for (const char * w : {"attn_q", "attn_k", "attn_v", "attn_out", "ffn_act", "ffn_gate", "ffn_down"}) linears.add(b + w);
++    for (const char * w : {"attn_q", "attn_k", "attn_v", "attn_out", "ffn_act", "ffn_gate", "ffn_down"}) {
++        if (c == Condition::Text && !streaming_ && Linears::pack_text(std::string(w).find("ffn_") == 0)) linears.add_step(b + w);
++        else linears.add(b + w);
++    }
+     linears.add_norm(b + "ffn_norm");
+ }
+@@ -252,6 +255,13 @@
+         std::vector<float> h = x;
+         if (l > 0) layer_norm(h, n, layers.norm(b + "attn_norm"));
+-        std::vector<float> q = layers.apply(b + "attn_q", h, n), k = layers.apply(b + "attn_k", h, n);
+-        const std::vector<float> v = layers.apply(b + "attn_v", h, n);
++        const bool grouped = condition == Condition::Text && !streaming_ && Linears::pack_text();
++        std::vector<float> q, k, v;
++        if (grouped) {
++            layers.apply_group(h, n, {{b + "attn_q", &q}, {b + "attn_k", &k}, {b + "attn_v", &v}});
++        } else {
++            q = layers.apply(b + "attn_q", h, n);
++            k = layers.apply(b + "attn_k", h, n);
++            v = layers.apply(b + "attn_v", h, n);
++        }
+         rope(q, n, heads_, head_dim, global ? cos_global : cos_local, global ? sin_global : sin_local);
+         rope(k, n, heads_, head_dim, global ? cos_global : cos_local, global ? sin_global : sin_local);
+@@ -262,6 +272,11 @@
+         h = x;
+         layer_norm(h, n, layers.norm(b + "ffn_norm"));
+-        std::vector<float> a = layers.apply(b + "ffn_act", h, n);
+-        const std::vector<float> g = layers.apply(b + "ffn_gate", h, n);
++        std::vector<float> a, g;
++        if (grouped && Linears::pack_text(true)) {
++            layers.apply_group(h, n, {{b + "ffn_act", &a}, {b + "ffn_gate", &g}});
++        } else {
++            a = layers.apply(b + "ffn_act", h, n);
++            g = layers.apply(b + "ffn_gate", h, n);
++        }
+         for (size_t i = 0; i < a.size(); i++) a[i] = 0.5f * a[i] * (1.0f + std::erf(a[i] * (float) M_SQRT1_2)) * g[i];
+         const std::vector<float> d = layers.apply(b + "ffn_down", a, n);

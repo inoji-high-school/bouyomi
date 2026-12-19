@@ -1,0 +1,43 @@
+--- a/src/synthesizer.h
++++ b/src/synthesizer.h
+@@ -178,6 +178,8 @@
+     SamplerConfig sampler_config_;
+     LengthLimits length_limits_;
+     int sample_rate_ = 0, codec_hop_ = 0;
++    std::vector<int32_t> last_ids_;
++    std::vector<float> last_text_;
+     ConditionCache caption_cache_, style_cache_;
+     TailCut tail_;
+     std::string caption_prefix_, style_prefix_;
+--- a/src/synthesizer.cpp
++++ b/src/synthesizer.cpp
+@@ -250,7 +250,11 @@
+     const std::vector<int32_t> ids =
+         continuation ? text_.ids(conditioned, text_.max_tokens(), "the original text and the text together", "original_text") : own;
+     Conditions c;
+-    c.text = text_.encode(ids);
++    if (last_ids_ != ids) {
++        last_text_ = text_.encode(ids);
++        last_ids_ = ids;
++    }
++    c.text = last_text_;
+     if (r.cancelled && r.cancelled()) return {};
+     c.text_tokens = (int64_t) ids.size();
+     // The original text alone, whose frames a continuation's length leaves out, and the text alone, whose frames it
+@@ -281,14 +285,14 @@
+         }
+     }
+     if (!style.empty()) {
+-        if (const CachedCondition * cached = low_memory_ ? style_cache_.find(style) : nullptr) {
++        if (const CachedCondition * cached = style_cache_.find(style)) {
+             c.style = cached->state;
+             c.style_tokens = cached->tokens;
+         } else {
+             const std::vector<int32_t> ids_s = text_.ids(style, style_max_tokens_, "the style caption", "instructions");
+             c.style = text_.encode(ids_s, Condition::Style);
+             c.style_tokens = (int64_t) ids_s.size();
+-            if (low_memory_) style_cache_.put(style, {c.style, c.style_tokens});
++            style_cache_.put(style, {c.style, c.style_tokens});
+         }
+     }
+     if (low_memory_) trim_memory();

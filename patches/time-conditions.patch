@@ -1,0 +1,163 @@
+--- a/src/dit.h
++++ b/src/dit.h
+@@ -99,6 +99,9 @@
+     /** The time condition, [3 * dim], for checks. */
+     std::vector<float> condition(float t, float delta) const;
+ 
++    // Only the time conditions are independent of the preceding sampling steps.
++    void prepare_pdd(const std::vector<float> & times);
++
+     int64_t dim() const { return dim_; }
+ 
+ private:
+@@ -108,6 +111,8 @@
+     };
+ 
+     const std::vector<Modulation> & modulation(float t, float delta);
++
++    void build_modulations(const std::vector<std::pair<float, float>> & keys);
+ 
+     const Gguf & m_;
+     const Kernels & k_;
+--- a/src/dit.cpp
++++ b/src/dit.cpp
+@@ -141,32 +141,56 @@
+     const auto key = std::make_pair(t, delta);
+     const auto it = modulations_.find(key);
+     if (it != modulations_.end()) return it->second;
+-    const std::vector<float> c = condition(t, delta);
+-    std::vector<Modulation> mods((size_t) layers_);
+-    // Both AdaLN layers of a block split the same condition into shift, scale and gate, each through its own weights.
+-    auto part = [&](const std::string & p, int k) {
+-        const std::vector<float> base(c.begin() + k * dim_, c.begin() + (k + 1) * dim_);
+-        std::vector<float> s = base;
+-        for (float & v : s) v = silu(v);
+-        std::vector<float> out = linears_.apply(p + ".up.weight", linears_.apply(p + ".down", s, 1), 1);
+-        for (int64_t i = 0; i < dim_; i++) out[(size_t) i] += base[(size_t) i];
+-        return out;
+-    };
++    build_modulations({key});
++    return modulations_.at(key);
++}
++
++void Dit::prepare_pdd(const std::vector<float> & times) {
++    if (!modulations_.empty()) return;
++    std::vector<std::pair<float, float>> keys;
++    for (size_t i = 0; i + 1 < times.size(); i++) keys.emplace_back(times[i], 0.0f);
++    build_modulations(keys);
++}
++
++void Dit::build_modulations(const std::vector<std::pair<float, float>> & keys) {
++    const size_t n = keys.size(), width = (size_t) dim_;
++    // Shift, scale and gate each have one SiLU input per time, shared by all blocks.
++    std::vector<float> base[3], activated[3];
++    std::vector<std::vector<Modulation>> mods(n);
++    for (auto & step : mods) step.resize((size_t) layers_);
++    for (const auto & key : keys) {
++        const auto c = condition(key.first, key.second);
++        for (int k = 0; k < 3; k++) {
++            auto first = c.begin() + k * dim_;
++            base[k].insert(base[k].end(), first, first + dim_);
++        }
++    }
++    for (int k = 0; k < 3; k++) {
++        activated[k] = base[k];
++        for (float & v : activated[k]) v = silu(v);
++    }
+     for (int64_t i = 0; i < layers_; i++) {
+         const std::string b = "dit.blk." + std::to_string(i) + ".";
+-        Modulation & m = mods[(size_t) i];
+-        m.attn_shift = part(b + "attn_ada.shift", 0);
+-        m.attn_scale = part(b + "attn_ada.scale", 1);
+-        m.attn_gate = part(b + "attn_ada.gate", 2);
+-        m.ffn_shift = part(b + "ffn_ada.shift", 0);
+-        m.ffn_scale = part(b + "ffn_ada.scale", 1);
+-        m.ffn_gate = part(b + "ffn_ada.gate", 2);
+-        for (float & v : m.attn_gate) v = std::tanh(v);
+-        for (float & v : m.ffn_gate) v = std::tanh(v);
+-    }
+-    // A request's steps visit each time once; the map holds one sentence's.
++        auto part = [&](const std::string & name, int k, std::vector<float> Modulation::* field) {
++            std::vector<float> down, out;
++            linears_.apply_into(b + name + ".down", activated[k], n, down, true);
++            linears_.apply_into(b + name + ".up.weight", down, n, out, true);
++            for (size_t j = 0; j < out.size(); j++) out[j] += base[k][j];
++            for (size_t r = 0; r < n; r++) {
++                auto & dst = mods[r][(size_t) i].*field;
++                dst.assign(out.begin() + r * width, out.begin() + (r + 1) * width);
++                if (k == 2) for (float & v : dst) v = std::tanh(v);
++            }
++        };
++        part("attn_ada.shift", 0, &Modulation::attn_shift);
++        part("attn_ada.scale", 1, &Modulation::attn_scale);
++        part("attn_ada.gate", 2, &Modulation::attn_gate);
++        part("ffn_ada.shift", 0, &Modulation::ffn_shift);
++        part("ffn_ada.scale", 1, &Modulation::ffn_scale);
++        part("ffn_ada.gate", 2, &Modulation::ffn_gate);
++    }
+     if (modulations_.size() > 256) modulations_.clear();
+-    return modulations_.emplace(key, std::move(mods)).first->second;
++    for (size_t r = 0; r < n; r++) modulations_.emplace(keys[r], std::move(mods[r]));
+ }
+ 
+ Dit::Prepared Dit::prepare(const Conditions & c) {
+--- a/src/linear.h
++++ b/src/linear.h
+@@ -33,7 +33,8 @@
+     std::vector<float> apply(const std::string & weight, const std::vector<float> & x, int64_t rows) const;
+ 
+     /** Same product into a reusable output buffer, separate from x. */
+-    void apply_into(const std::string & weight, const std::vector<float> & x, int64_t rows, std::vector<float> & y) const;
++    void apply_into(const std::string & weight, const std::vector<float> & x, int64_t rows, std::vector<float> & y,
++                    bool independent_rows = false) const;
+ 
+     /** Several linear layers sharing one input x[rows, in], optionally fused with RMSNorm + AdaLN modulation. */
+     void apply_group(const std::vector<float> & x, int64_t rows,
+--- a/src/linear.cpp
++++ b/src/linear.cpp
+@@ -83,18 +83,26 @@
+     return buffers;
+ }
+ 
+-void Linears::apply_into(const std::string & weight, const std::vector<float> & x, int64_t rows, std::vector<float> & y) const {
++void Linears::apply_into(const std::string & weight, const std::vector<float> & x, int64_t rows, std::vector<float> & y,
++                         bool independent_rows) const {
+     const Layer & l = get(weight);
+     if ((int64_t) x.size() != rows * l.in) throw std::logic_error(weight + " was given input of another width");
+     y.resize((size_t) (rows * l.out));
+     count_macs((double) rows * l.in * l.out);
+-    if (l.resident.values) {
+-        k_.conv1d(x.data(), rows, l.resident, l.bias.data(), 1, y.data());
+-        return;
++    const Packed * w = &l.resident;
++    if (!w->values) {
++        Packed & temp = scratch(1).front();
++        k_.pack(l.source, l.format, temp);
++        w = &temp;
+     }
+-    Packed & w = scratch(1).front();
+-    k_.pack(l.source, l.format, w);
+-    k_.conv1d(x.data(), rows, w, l.bias.data(), 1, y.data());
++    // A multi-row GEMM can round differently. Keep each diffusion time on the original one-row kernel.
++    if (independent_rows && rows > 1) {
++        for (int64_t r = 0; r < rows; r++) {
++            k_.conv1d(x.data() + r * l.in, 1, *w, l.bias.data(), 1, y.data() + r * l.out);
++        }
++    } else {
++        k_.conv1d(x.data(), rows, *w, l.bias.data(), 1, y.data());
++    }
+ }
+ 
+ void Linears::apply_group(const std::vector<float> & x, int64_t rows,
+--- a/src/sampler.cpp
++++ b/src/sampler.cpp
+@@ -336,6 +336,9 @@
+     }
+     for (int i = 0; i < steps; i++) {
+         if (cancelled && cancelled()) return {};
++        if (i == 0 && config_.flow == Flow::Pdd && (steps == 2 || steps == 4)) {
++            dit_.prepare_pdd(schedule(steps));
++        }
+         const float next = sampler_time(config_, steps, g.sway, i + 1);
+         const std::vector<float> v = velocity_at(p, x, frames, first, t, next, i, g, tags, nullptr, cancelled);
+         if (v.empty()) return {};

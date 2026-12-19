@@ -1,0 +1,158 @@
+--- a/src/voice-file.cpp
++++ b/src/voice-file.cpp
+@@ -4,6 +4,7 @@
+ #include <cstdint>
+ #include <cstring>
+ #include <fstream>
++#include <map>
+ #include <stdexcept>
+ 
+ #include "encoder.h"
+@@ -91,25 +92,35 @@
+     return model.f64("irodori-tts.reference.lufs");
+ }
+ 
+-void make_voice_file(const Gguf & model, const Kernels & kernels, const VoiceRecipe & recipe, const std::string & path) {
++struct EncodedRecording {
++    std::vector<float> latent;
++    float seconds;
++    int32_t rate;
++};
++
++static void write_voice(const Gguf & model, const CodecEncoder & encoder, std::optional<double> lufs,
++                        const VoiceRecipe & recipe, std::map<std::string, EncodedRecording> & recordings) {
+     if (recipe.references.empty()) throw std::runtime_error("a voice needs at least one recording");
+-    const CodecEncoder encoder(model, kernels);
+     const double max_seconds = model.f64("irodori-tts.reference.max_seconds");
+     std::vector<float> latent, seconds;
+     std::vector<int32_t> rates;
+     for (const std::string & reference : recipe.references) {
+-        const Wav wav = read_wav(reference);
+-        std::vector<float> mono = wav.mono();
+-        const double length = (double) mono.size() / wav.sample_rate;
+-        if (length > max_seconds) {
+-            throw std::runtime_error(reference + " is " + std::to_string(length) + " s long; a reference is at most " + std::to_string(max_seconds) + " s");
++        auto [entry, first] = recordings.try_emplace(reference);
++        EncodedRecording & recording = entry->second;
++        if (first) {
++            const Wav wav = read_wav(reference);
++            std::vector<float> mono = wav.mono();
++            const double length = (double) mono.size() / wav.sample_rate;
++            if (length > max_seconds) {
++                throw std::runtime_error(reference + " is " + std::to_string(length) + " s long; a reference is at most " + std::to_string(max_seconds) + " s");
++            }
++            std::vector<float> audio = Resampler(wav.sample_rate, encoder.sample_rate())(std::move(mono));
++            audio = lufs ? normalize_loudness(audio, encoder.sample_rate(), *lufs) : bound_peak(std::move(audio));
++            recording = {encoder.encode(audio), (float) length, wav.sample_rate};
+         }
+-        std::vector<float> audio = Resampler(wav.sample_rate, encoder.sample_rate())(std::move(mono));
+-        audio = recipe.lufs ? normalize_loudness(audio, encoder.sample_rate(), *recipe.lufs) : bound_peak(std::move(audio));
+-        const std::vector<float> part = encoder.encode(audio);
+-        latent.insert(latent.end(), part.begin(), part.end());
+-        seconds.push_back((float) length);
+-        rates.push_back(wav.sample_rate);
++        latent.insert(latent.end(), recording.latent.begin(), recording.latent.end());
++        seconds.push_back(recording.seconds);
++        rates.push_back(recording.rate);
+     }
+     // The runtime cuts the joined latent at the frames that hold max_ref_seconds.
+     const int64_t most = (int64_t) std::ceil(max_seconds * encoder.sample_rate() / encoder.hop());
+@@ -126,10 +137,18 @@
+     w.str("irodori-tts-voice.codec_sha256", model.str("irodori-tts.codec.sha256"));
+     w.array("irodori-tts-voice.references.seconds", GgufWriter::kF32, seconds);
+     w.array("irodori-tts-voice.references.sample_rates", GgufWriter::kI32, rates);
+-    w.boolean("irodori-tts-voice.normalized", recipe.lufs.has_value());
+-    if (recipe.lufs) w.f32("irodori-tts-voice.lufs", (float) *recipe.lufs);
++    w.boolean("irodori-tts-voice.normalized", lufs.has_value());
++    if (lufs) w.f32("irodori-tts-voice.lufs", (float) *lufs);
+     w.str("irodori-tts-voice.device_kind", "cpu");
+-    w.write(path, "latent", latent, encoder.latent_dim(), frames);
++    w.write(recipe.path, "latent", latent, encoder.latent_dim(), frames);
+ }
+ 
++void make_voice_files(const Gguf & model, const Kernels & kernels, const std::vector<VoiceRecipe> & recipes,
++                      std::optional<double> lufs) {
++    // Read each path once. All outputs in this invocation share one model, encoder and loudness setting.
++    const CodecEncoder encoder(model, kernels);
++    std::map<std::string, EncodedRecording> recordings;
++    for (const auto & recipe : recipes) write_voice(model, encoder, lufs, recipe, recordings);
++}
++
+ }  // namespace irodori
+--- a/src/voice-file.h
++++ b/src/voice-file.h
+@@ -13,13 +13,13 @@
+ // a peak above 1 scaled down, as the runtime's ref_normalize_db of None.
+ struct VoiceRecipe {
+     std::vector<std::string> references;
+-    std::optional<double> lufs;
++    std::string path;
+ };
+ 
+ // speech.cpp's `speech voice` for Irodori-TTS: each recording averaged to mono, resampled to the codec's rate, brought
+ // to the recipe's loudness and encoded on its own, the latents joined in order, written as a voice file of
+ // speech.cpp's layout 2 that either program reads. Reads the codec alone from `model`.
+-void make_voice_file(const Gguf & model, const Kernels & kernels, const VoiceRecipe & recipe, const std::string & path);
++void make_voice_files(const Gguf & model, const Kernels & kernels, const std::vector<VoiceRecipe> & recipes, std::optional<double> lufs);
+ 
+ // The model file's loudness for references, irodori-tts.reference.lufs.
+ double model_lufs(const Gguf & model);
+--- a/tools/voice.cpp
++++ b/tools/voice.cpp
+@@ -18,13 +18,26 @@
+     std::optional<double> lufs;
+     bool keep = false;
+     std::vector<std::string> files;
++    std::vector<VoiceRecipe> recipes;
++    auto finish = [&]() {
++        if (files.size() < 2) {
++            throw std::runtime_error("usage: irodori-cpu voice [--lufs X | --keep-loudness] [--model MODEL] [--threads N] REF.wav... OUT.gguf [--next REF.wav... OUT.gguf]...");
++        }
++        const std::string out = files.back();
++        files.pop_back();
++        if (out.size() < 5 || out.compare(out.size() - 5, 5, ".gguf") != 0) throw std::runtime_error("the voice file's name ends in .gguf: " + out);
++        recipes.push_back({files, out});
++        files.clear();
++    };
+     for (int i = 2; i < argc; i++) {
+         const std::string a = argv[i];
+         auto value = [&]() -> std::string {
+             if (i + 1 >= argc) throw std::runtime_error(a + " needs a value");
+             return argv[++i];
+         };
+-        if (a == "--lufs") {
++        if (a == "--next") {
++            finish();
++        } else if (a == "--lufs") {
+             lufs = std::stod(value());
+         } else if (a == "--keep-loudness") {
+             keep = true;
+@@ -38,21 +51,17 @@
+             files.push_back(a);
+         }
+     }
+-    if (files.size() < 2) {
+-        throw std::runtime_error("usage: irodori-cpu voice [--lufs X | --keep-loudness] [--model MODEL] REF.wav... OUT.voice.gguf");
+-    }
++    finish();
+     if (keep && lufs) throw std::runtime_error("--lufs and --keep-loudness exclude each other");
+-    const std::string out = files.back();
+-    files.pop_back();
+-    if (out.size() < 5 || out.compare(out.size() - 5, 5, ".gguf") != 0) throw std::runtime_error("the voice file's name ends in .gguf: " + out);
+-    // The codec, which both models share, is read from the model file; a voice file works with either.
+     const Gguf file(model_file(model));
+-    VoiceRecipe recipe{files, std::nullopt};
+-    if (!keep) recipe.lufs = lufs ? *lufs : model_lufs(file);
++    if (!keep && !lufs) lufs = model_lufs(file);
+     const Kernels kernels = select_kernels(Precisions{});
+-    make_voice_file(file, kernels, recipe, out);
+-    std::fprintf(stderr, "wrote %s from %zu recording%s\n", out.c_str(), files.size(), files.size() == 1 ? "" : "s");
++    make_voice_files(file, kernels, recipes, lufs);
++    for (const auto & recipe : recipes) {
++        const auto count = recipe.references.size();
++        std::fprintf(stderr, "wrote %s from %zu recording%s\n", recipe.path.c_str(), count, count == 1 ? "" : "s");
++    }
+     return 0;
+ }
+ 
+ }  // namespace irodori

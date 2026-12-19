@@ -1,0 +1,180 @@
+# bouyomi
+
+好きな声で、日本語の文章を読み上げます。できた音声は MP3 や WAV で聴けます。
+
+## 簡単2ステップ！ Muse に頼んでみよう
+
+### 1. これを Muse に貼り付ける
+
+```text
+https://github.com/inoji-high-school/bouyomi を使って、文章を読み上げてほしい！
+まず、どの音声を使うか聞いて、私の返事を待ってね。
+
+音声を受け取ったら、README に沿って準備してね。
+初めてなら、リポジトリを取得して、音声を recordings/default/ に保存し、引数なしで ./setup.sh を実行してね。
+すでに使っている場合は、今の声を残したまま、README の「声を追加する」の手順で新しい名前を付けてね。
+
+セットアップ後は bouyomi コマンドを使ってね。
+今回登録した声で「こんにちは。今日はどんな一日だった？」と読み上げて、聴けるように MP3 を渡してね。
+```
+
+### 2. 使いたい音声を Muse に伝える
+
+Muse から質問が届いたら、同じチャットで使いたい音声を渡してください。渡し方は自由です。
+
+**初回はモデルのダウンロードに時間がかかります。** 同じ環境なら、次からはダウンロード済みのモデルを使えます。
+
+Muse から MP3 が届いたら、再生してみましょう。次からは、読み上げてほしい文章を送るだけです。
+
+```text
+さっきの声で「明日は朝からお出かけです。忘れ物はないかな？」と読んで、MP3 にして！
+```
+
+## こんな頼み方もできます
+
+| やりたいこと | Muse に送るひと言 |
+| --- | --- |
+| もう少しゆっくり聴きたい | 今の声のまま、少しゆっくり読んでみて！ |
+| 言葉の読み方を直したい | 「朝市」は「あさいち」って読んで、もう一度お願い。 |
+| 別の声も使ってみたい | 今の声は残して、この音源の声も追加してね。 |
+
+[渡した音声にない言葉も、どうして同じ声で読めるの？](docs/how-it-works.md)
+
+## irodori-cpu との違い
+
+bouyomi は [irodori-cpu](https://github.com/nyosegawa/irodori-cpu) を使って音声を作ります。**長い音声から声の見本を選ぶときや、同じ声と読み方で何度も文章を読むとき**に、手作業を減らせます。
+
+| やりたいこと | irodori-cpu 単体（v0.2.0） | bouyomi |
+| --- | --- | --- |
+| 長い音声から声を登録する | 一人の声が明瞭な区間を用意して `voice` に渡す | [音楽や笑い声を避け、声の高さの偏りを抑えて見本を選ぶ](docs/training.md#自動選別と調整の範囲) |
+| いつもの声で読む | `say --voice` で声のファイルを指定する | 最初の声を覚え、次からは `bouyomi 'こんにちは。'` で読める |
+| 人名や略語の読みをそろえる | 読ませたい表記に原稿を整える | [辞書](#辞書を更新する)に一度登録し、原稿を変えずに読みを指定できる |
+| 間に入る短い雑音や語尾の震えを抑える | 合成した音を聴き、必要な箇所を編集する | 標準の `balanced` が音を調べ、該当箇所を[自動で補正する](docs/usage.md#短い雑音と語尾の震えを抑える) |
+| Web アプリから音声を作る | [`serve` で OpenAI 互換の API を起動できる](https://github.com/nyosegawa/irodori-cpu/blob/v0.2.0/docs/serve.md) | 辞書や補正を使うには `bouyomi` コマンドを呼び出す |
+
+どちらも CPU で動き、同じ合成モデルとデコーダーを使えます。短い一文を WAV に保存する[Mac での測定](docs/results.md)では、irodori-cpu 単体のほうが早く終わりました。
+
+## 自分で操作したいとき
+
+<details>
+<summary>初めてのセットアップと、声の追加方法を開く</summary>
+
+## 自分でセットアップする
+
+- macOS（Apple Silicon）では Xcode Command Line Tools と Homebrew を用意し、`brew install uv ffmpeg@8` を実行します。
+- Ubuntu 24.04 では Git、curl、[uv](https://docs.astral.sh/uv/getting-started/installation/) を用意します。セットアップ時に不足するシステムパッケージを apt で導入します。
+
+初回はネットに接続して、モデルと辞書をダウンロードします。回線速度によっては時間がかかります。
+
+標準の読み上げモデルは **約1.76 GB** です。辞書や Python 環境、声の登録に使うデータの容量は別に必要です。
+
+`--turbo` を初めて使うときは、追加のモデル（約1.76 GB）を自動でダウンロードし、そのまま読み上げます。追加のダウンロードを避けたいときは `bouyomi --turbo --pdd 4 'こんにちは。'` で標準のモデルを使えます。[使い方ごとのダウンロード量](docs/setup.md#使い方ごとのダウンロード量)
+
+Git が入っていれば、次のコマンドで bouyomi をダウンロードできます。GitHub アカウントは不要です。
+
+```sh
+git clone https://github.com/inoji-high-school/bouyomi.git
+cd bouyomi
+```
+
+`recordings/default/` に音源を置いて、次のコマンドを実行します。
+
+```sh
+./setup.sh
+```
+
+セットアップが終わったら、どのフォルダからでも `bouyomi` で読み上げられます。初回に PATH の設定が必要な場合は、セットアップが `uv tool update-shell` を実行します。その場合は新しいターミナルを開くか、画面に表示された `export` コマンドを実行してください。
+
+```sh
+bouyomi 'こんにちは。今日は、どんな一日でしたか。'
+```
+
+すでに別の `bouyomi` がある場合は上書きしません。
+
+## 声を追加する
+
+登録名の先頭には半角英数字を使います。2文字目以降にはハイフンとアンダースコアも使えます。`none` は予約名です。
+
+bouyomi のフォルダで、別の音声を `recordings/demo/` に入れて次を実行します。追加しても既定の声は変わりません。同じ名前で再度セットアップすると、登録済みの声を使います。
+
+```sh
+bouyomi setup --voice demo
+bouyomi --list-voices
+bouyomi --voice demo 'この一文だけ、別の声で。'
+```
+
+今後も使う声を変えるには `bouyomi set-default demo` を実行します。`bouyomi set-default default` で戻せます。
+
+生成した音声は `output/` に保存されます。
+
+</details>
+
+<details>
+<summary>読み方や保存先を変える・辞書を更新する</summary>
+
+普段は文章だけで読み上げられます。話す速さは `--speed` で変えられます。
+
+```sh
+bouyomi 'おはよう。今日はどこに行こうか。'
+bouyomi --speed 0.85 '今日はゆっくり話します。' -o example.wav
+```
+
+### 辞書を更新する
+
+Muse に頼むときは「辞書に『朝市』を『あさいち』で追加して、次からもその辞書を使ってね」と伝えます。
+
+自分で編集するときは、bouyomi のフォルダで `voices/words.json` を開きます。なければ新しく作ります。たとえば「朝市」が登録済みなら、カンマで区切って「日本橋」を追加します。読みを直すときは、右側のかなだけを書き換えて保存します。
+
+```json
+{
+  "朝市": "あさいち",
+  "日本橋": "にほんばし"
+}
+```
+
+1行目で読みを確認し、2行目で音声を作ります。
+
+```sh
+bouyomi --dictionary voices/words.json --print-reading '日本橋の朝市に行きます。'
+bouyomi --dictionary voices/words.json '日本橋の朝市に行きます。'
+```
+
+追加した辞書を使うときは毎回 `--dictionary voices/words.json` を付けます。[共通の辞書](config/dictionary.json)にも同じ単語があれば、追加した読みを優先します。
+
+[辞書の詳しい使い方](docs/usage.md#単語の読みを指定する) · [台本を読む](docs/usage.md#文章や台本を読み上げる) · [balanced・full・fast・turbo の違い](docs/options.md)
+
+</details>
+
+<details>
+<summary>途中で止まったとき・更新・読み間違いの確認</summary>
+
+## 途中で止まったら
+
+- Muse がダウンロードの承認を求めたら、表示された取得先と内容を確認してください。ビルドの進捗が表示されている間は、そのまま待ちます。
+- Python やモデルのダウンロードに失敗したら、ネット接続と空き容量を確認してください。プロキシや証明書の設定が必要な環境では、普段の設定を引き継いで実行します。
+- Ubuntu で `libopenblas.so.0` が見つからない場合は、`libopenblas-dev` のインストールが完了したか確認してください。
+
+問題が解消したら、同じフォルダで `./setup.sh` をもう一度実行します。登録済みの声はそのまま使えます。
+
+## 更新とテスト
+
+`main` で `bouyomi update` を実行するとコードを更新し、登録した声を残してセットアップします。開発時は `./setup.sh --dev` の後に `uv run --locked --dev python -m unittest` を実行します。
+
+## 読み間違いを調べる
+
+必要な場合だけ、開発用のセットアップ後に Whisper Small を取得します。
+
+```sh
+uv run --locked --dev hf download openai/whisper-small --revision 973afd24965f72e36ca33b3055d56a652f456b4d --include '*.json' --include merges.txt --include model.safetensors
+bouyomi --check-reading '今日の予定をお知らせします。'
+```
+
+</details>
+
+[目的別オプション一覧](docs/options.md) · [ドキュメント一覧](docs/README.md)
+
+## 利用するソフトウェアとモデル
+
+[irodori-cpu v0.2.0](https://github.com/nyosegawa/irodori-cpu/tree/v0.2.0) を [Apache License 2.0](vendor/LICENSE-irodori-cpu) の下で同梱し、ビルド時に [パッチ](patches/) を適用します。読み上げコマンドの一部は同プロジェクトの read-aloud.py を改変したものです。
+
+利用前に [Irodori-TTS](https://huggingface.co/Aratako/Irodori-TTS-v5-Small-MF) の [ライセンス](vendor/LICENSE-Irodori-TTS)、[PDD 4step](https://huggingface.co/dena-ai/Irodori-TTS-v5-Small-PDD-4step)、[PDD 2step](https://huggingface.co/dena-ai/Irodori-TTS-v5-Small-PDD-2step)、[デコーダー](https://huggingface.co/dena-ai/Semantic-DACVAE-Japanese-32dim-Distilled-Decoder) の利用条件を確認してください。声の登録には [WavLM](https://huggingface.co/microsoft/wavlm-base-plus-sv) と [AST](https://huggingface.co/MIT/ast-finetuned-audioset-10-10-0.4593) も使います。

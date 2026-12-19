@@ -1,0 +1,65 @@
+{
+  "select": [
+    [
+      "えっ、そうなの？　それは知らなかった。",
+      75275
+    ],
+    [
+      "あのね、もう一回だけ、聞いてもいい？",
+      76276
+    ],
+    [
+      "今日は、どこに行こうか。",
+      75277
+    ]
+  ],
+  "check": [
+    [
+      "ねえ、ちょっと待って。今、何て言ったの？",
+      75381
+    ],
+    [
+      "まさか、ここで会えるなんて。",
+      75382
+    ],
+    [
+      "そうだね。私も、そう思う。",
+      75383
+    ]
+  ],
+  "styles": {
+    "bright": [
+      "cheerful",
+      "soft, cheerful",
+      "excited, playful"
+    ],
+    "calm": [
+      "calm, soft",
+      "serious, low pitch",
+      "gentle, relaxed conversation"
+    ],
+    "animated": [
+      "playful",
+      "flustered",
+      "teasing, expressive"
+    ]
+  },
+  "retry": {
+    "bright": [
+      "gentle, cheerful",
+      "bright, soft"
+    ],
+    "calm": [
+      "soft, calm",
+      "soft, low pitch",
+      "quiet, relaxed conversation",
+      "calm, gentle"
+    ],
+    "animated": [
+      "soft, playful",
+      "soft, expressive",
+      "playful, relaxed conversation",
+      "expressive, gentle"
+    ]
+  }
+}

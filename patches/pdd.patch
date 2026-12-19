@@ -1,0 +1,16 @@
+--- a/src/sampler.cpp
++++ b/src/sampler.cpp
+@@ -62,7 +62,12 @@
+     if (!steps || steps > INT_MAX) throw std::runtime_error("irodori-tts.sampler.default_steps is out of range");
+     cfg.default_steps = (int) steps;
+     if (cfg.flow == Flow::Pdd) {
+-        const uint64_t intervals = m.u64("irodori-tts.sampler.pdd_intervals");
++        // Earlier bouyomi conversions used one cosine interval per trained step.
++        const std::string key = "irodori-tts.sampler.pdd_intervals";
++        const std::string local = "DeNA Irodori v5 Small PDD-" + std::to_string(steps);
++        const bool legacy = !m.has(key) && m.has("general.name") &&
++            (m.str("general.name") == local + " q8" || m.str("general.name") == local + " f32");
++        const uint64_t intervals = legacy ? steps : m.u64(key);
+         if (!intervals || intervals > INT_MAX || intervals % steps != 0) {
+             throw std::runtime_error("irodori-tts.sampler.pdd_intervals must split evenly among the PDD steps");
+         }

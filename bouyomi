@@ -1,0 +1,40 @@
+#!/bin/bash
+set -euo pipefail
+umask 077
+root=$(dirname "$(realpath "$0")")
+if [[ ${1:-} == set-default ]]; then
+    shift
+    exec "$root/.venv/bin/python" -I "$root/src/voices.py" "$@"
+fi
+if [[ ${1:-} == setup ]]; then
+    shift
+    exec "$root/setup.sh" "$@"
+fi
+if [[ ${1:-} == update ]]; then
+    shift
+    if (( $# > 1 )) || [[ $# == 1 && $1 != --dev ]]; then
+        echo '使い方: bouyomi update [--dev]（update と読ませる場合は bouyomi -- update）' >&2
+        exit 2
+    fi
+    cd "$root"
+    if [[ $(git branch --show-current) != main ]]; then
+        echo '更新は main で実行してください。現在のコードを準備するには ./setup.sh を使います。' >&2
+        exit 1
+    fi
+    changes=$(git status --porcelain)
+    if [[ -n "$changes" ]]; then
+        echo '作業中の変更があります。git status で確認してください。更新は行いません。' >&2
+        exit 1
+    fi
+    git pull --ff-only origin main
+    exec ./setup.sh "$@"
+fi
+export HF_HUB_OFFLINE=1 HF_HUB_DISABLE_TELEMETRY=1
+export OMP_NUM_THREADS=4
+if [[ "$(uname -s)" == Darwin ]]; then
+    export VECLIB_MAXIMUM_THREADS=4
+    export PATH="/opt/homebrew/opt/ffmpeg@8/bin:$PATH"
+else
+    export OPENBLAS_NUM_THREADS="${OPENBLAS_NUM_THREADS:-2}"
+fi
+exec "$root/.venv/bin/python" -I "$root/src/speak.py" "$@"

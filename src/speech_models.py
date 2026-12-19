@@ -1,0 +1,81 @@
+"""Resolve the model and decoder before starting a worker or encoding a voice."""
+
+import subprocess
+import sys
+from pathlib import Path
+
+
+def resolve(root, steps=4, decoder=None):
+    folder = root / "models"
+    if steps is not None:
+        if steps not in (2, 4):
+            raise ValueError("PDD は2または4ステップです。")
+        decoder = decoder or "dena-768"
+        model = folder / f"pdd{steps}.gguf"
+        sidecar = folder / f"{decoder}.gguf"
+        if model.is_file() and sidecar.is_file():
+            return str(model), ["--decoder", str(sidecar)]
+        width = decoder.removeprefix("dena-")
+        return pull(root, f"pdd{steps}"), ["--codec-decoder", f"w{width}-48k"]
+
+    model = pull(root, "mf")
+    if decoder is None:
+        return model, []
+    sidecar = folder / f"{decoder}.gguf"
+    if not sidecar.is_file():
+        print(f"MF 用の {decoder} をダウンロードして変換します。", file=sys.stderr)
+        try:
+            subprocess.run(
+                [
+                    "uv",
+                    "run",
+                    "--no-project",
+                    "--python",
+                    "3.14",
+                    "--with",
+                    "numpy==2.5.5",
+                    "--with",
+                    "gguf==0.19.0",
+                    "--with",
+                    "safetensors==0.8.0",
+                    "python",
+                    root / "patches/decoder.py",
+                    decoder.removeprefix("dena-"),
+                ],
+                stdin=subprocess.DEVNULL,
+                stdout=sys.stderr,
+                check=True,
+            )
+        except (OSError, subprocess.CalledProcessError) as exc:
+            raise RuntimeError(
+                f"{decoder} を準備できませんでした。uv とネット接続、空き容量を確認するか、--decoder を外してください。"
+            ) from exc
+    return model, ["--decoder", str(sidecar)]
+
+
+def pull(root, variant):
+    try:
+        result = subprocess.run(
+            [root / "bin/irodori-cpu", "pull", f"irodori-tts-v5-{variant}"],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            text=True,
+            check=True,
+        )
+    except subprocess.CalledProcessError as exc:
+        hint = (
+            " 追加取得を避けるには --turbo --pdd 4 で読み上げられます。"
+            if variant == "pdd2"
+            else ""
+        )
+        raise RuntimeError(
+            f"{variant.upper()} のモデルを取得できませんでした。ネット接続と空き容量を確認して、同じコマンドをもう一度実行してください。{hint}"
+        ) from exc
+    return result.stdout.strip()
+
+
+if __name__ == "__main__":
+    try:
+        print(resolve(Path(__file__).resolve().parents[1])[0])
+    except (OSError, RuntimeError) as error:
+        sys.exit(str(error))

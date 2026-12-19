@@ -1,0 +1,70 @@
+--- a/src/linear.h
++++ b/src/linear.h
+@@ -37,8 +37,12 @@
+                     bool independent_rows = false) const;
+ 
++    // Prefix writes only rows * out elements and may leave a larger scratch vector intact.
++    enum class OutputSize { Exact, Prefix };
++
+     /** Several linear layers sharing one input x[rows, in], optionally fused with RMSNorm + AdaLN modulation. */
+     void apply_group(const std::vector<float> & x, int64_t rows,
+                      std::initializer_list<std::pair<std::string, std::vector<float> *>> targets,
+-                     const RmsModulate * mod = nullptr, std::vector<float> * work = nullptr) const;
++                     const RmsModulate * mod = nullptr, std::vector<float> * work = nullptr,
++                     OutputSize size = OutputSize::Exact) const;
+ 
+     int64_t out(const std::string & weight) const { return get(weight).out; }
+--- a/src/linear.cpp
++++ b/src/linear.cpp
+@@ -108,5 +108,5 @@
+ void Linears::apply_group(const std::vector<float> & x, int64_t rows,
+                           std::initializer_list<std::pair<std::string, std::vector<float> *>> targets,
+-                          const RmsModulate * mod, std::vector<float> * work) const {
++                          const RmsModulate * mod, std::vector<float> * work, OutputSize size) const {
+     if (targets.size() == 0) return;
+     std::vector<LinearOut> outs;
+@@ -116,5 +116,6 @@
+         const Layer & l = get(weight);
+         if ((int64_t) x.size() != rows * l.in) throw std::logic_error(weight + " was given input of another width");
+-        y->resize((size_t) (rows * l.out));
++        const size_t count = (size_t) (rows * l.out);
++        if (size == OutputSize::Exact || y->size() < count) y->resize(count);
+         count_macs((double) rows * l.in * l.out);
+         if (l.resident.values) {
+--- a/src/dit.h
++++ b/src/dit.h
+@@ -129,5 +129,5 @@
+     std::vector<float> rope_;  // cached interleaved [cos, sin] pairs for frames [rope_start_, rope_start_ + rope_frames_), head_dim
+     // Step work buffers kept between steps and sentences to avoid faulting ~15 MB of pages per step.
+-    std::vector<float> buf_y_, buf_h_, buf_q_, buf_k_, buf_v_, buf_g_, buf_a_, buf_u_;
++    std::vector<float> buf_y_, buf_q_, buf_g_, buf_a_, buf_u_;
+ };
+ 
+--- a/src/dit.cpp
++++ b/src/dit.cpp
+@@ -310,6 +310,8 @@
+ 
+     std::vector<float> x = linears_.apply("dit.in_proj.weight", x_in, s);
+-    auto & y = buf_y_, & h = buf_h_, & q = buf_q_, & k = buf_k_, & v = buf_v_, & g = buf_g_, & a = buf_a_, & u = buf_u_;
+-    y.resize((size_t) (rows_all * dim_));
++    // The modulation workspace is dead when attention starts writing y.
++    // All branches finish reading K/V before the FFN writes its wider outputs.
++    auto & y = buf_y_, & q = buf_q_, & g = buf_g_, & a = buf_a_, & u = buf_u_;
++    auto & k = a, & v = u;
+     auto apply = [&](const std::string & name, const std::vector<float> & in, std::vector<float> & out) {
+         linears_.apply_into(name, in, rows_all, out);
+@@ -323,5 +325,6 @@
+         const int64_t rows_in = i == 0 ? s : rows_all;
+         linears_.apply_group(x, rows_in, {{b + "attn_q", &q}, {b + "attn_k", &k}, {b + "attn_v", &v}, {b + "attn_gate", &g}},
+-                             &attn_mod, &h);
++                             &attn_mod, &y, Linears::OutputSize::Prefix);
++        y.resize((size_t) (rows_all * dim_));
+         const float * q_norm = linears_.norm(b + "q_norm").data(), * k_norm = linears_.norm(b + "k_norm").data();
+         k_.qk_norm_rope(q.data(), k.data(), rows_in, s, heads_, half, head_dim, eps_, q_norm, k_norm, rope_.data());
+@@ -353,5 +356,5 @@
+ 
+         const RmsModulate ffn_mod{eps_, m.ffn_shift.data(), m.ffn_scale.data()};
+-        linears_.apply_group(x, rows_all, {{b + "ffn_gate", &a}, {b + "ffn_up", &u}}, &ffn_mod, &h);
++        linears_.apply_group(x, rows_all, {{b + "ffn_gate", &a}, {b + "ffn_up", &u}}, &ffn_mod, &y);
+         k_.swiglu(a.data(), u.data(), (int64_t) a.size());
+         apply(b + "ffn_down", a, q);

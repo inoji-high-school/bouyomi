@@ -1,0 +1,31 @@
+--- a/src/speaker.cpp
++++ b/src/speaker.cpp
+@@ -54,6 +54,17 @@
+             for (int64_t c = 0; c < dim_; c++) a[(size_t) (r * dim_ + c)] *= w[c];
+         }
+     };
++    // Positions are identical across all speaker heads, queries, keys and layers.
++    std::vector<float> rope((size_t) (patches * head_dim));
++    for (int64_t j = 0; j < head_dim / 2; j++) {
++        const float freq = std::pow(theta_, -2.0f * (float) j / (float) head_dim);
++        for (int64_t r = 0; r < patches; r++) {
++            const float angle = (float) r * freq;
++            const size_t at = (size_t) (r * head_dim + 2 * j);
++            rope[at] = std::cos(angle);
++            rope[at + 1] = std::sin(angle);
++        }
++    }
+     auto heads = [&](std::vector<float> & a, const std::string & weight) {
+         const float * w = linears_.norm(weight).data();
+         rms_norm(a.data(), patches * heads_, head_dim, eps_);
+@@ -62,8 +73,8 @@
+             for (int64_t h = 0; h < heads_; h++) {
+                 float * v = &a[(size_t) (r * dim_ + h * head_dim)];
+                 for (int64_t j = 0; j < head_dim / 2; j++) {
+-                    const float angle = (float) r * std::pow(theta_, -2.0f * (float) j / (float) head_dim);
+-                    const float c = std::cos(angle), s = std::sin(angle), x0 = v[2 * j], x1 = v[2 * j + 1];
++                    const size_t at = (size_t) (r * head_dim + 2 * j);
++                    const float c = rope[at], s = rope[at + 1], x0 = v[2 * j], x1 = v[2 * j + 1];
+                     v[2 * j] = x0 * c - x1 * s;
+                     v[2 * j + 1] = x0 * s + x1 * c;
+                 }

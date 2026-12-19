@@ -1,0 +1,46 @@
+[project]
+name = "bouyomi"
+description = "文章を読み上げるための bouyomi 環境"
+version = "0.1.0"
+requires-python = ">=3.14,<3.15"
+dependencies = [
+    "numpy==2.5.5",
+    "soundfile==0.14.0",
+    "praat-parselmouth==0.4.7",
+    "scipy==1.18.1",
+    "sudachipy==0.7.0",
+    "sudachidict-full==20261015",
+]
+
+[tool.uv]
+default-groups = []
+
+[tool.uv.sources]
+torch = { index = "pytorch-cpu", marker = "sys_platform == 'linux' and (platform_machine == 'x86_64' or platform_machine == 'aarch64')" }
+torchaudio = { index = "pytorch-cpu", marker = "sys_platform == 'linux' and (platform_machine == 'x86_64' or platform_machine == 'aarch64')" }
+
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true
+
+[dependency-groups]
+match = [
+    "huggingface-hub==2.7.0",
+    "torch==2.15.0",
+    "torchaudio==2.11.1",
+    "transformers==5.27.1",
+]
+dev = [
+    {include-group = "match"},
+    "pykakasi==2.3.0",
+    "ruff>=0.17.7",
+    "ty>=1.4.0",
+]
+
+[tool.ty.environment]
+extra-paths = ["src", "bench", "build/irodori-cpu-0.2.0/skills/irodori-cpu/scripts"]
+
+[tool.ty.analysis]
+# Native Praat extension and the separate, optional MLX transcription environment.
+allowed-unresolved-imports = ["parselmouth.**", "mlx_whisper"]

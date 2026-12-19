@@ -1,0 +1,69 @@
+--- a/tools/worker.cpp
++++ b/tools/worker.cpp
+@@ -82,4 +82,5 @@
+     const Voice * voice = nullptr;
+     bool voice_none = false;
++    float file_gain = 1.0f;
+ };
+
+@@ -89,8 +90,32 @@
+         // The audio goes out as the codec decodes it, a second at most to a line.
+         size_t seq = 0, sent = 0;
++        bool audible = false;
+         const auto send = [&](const float * samples, int64_t n) {
+             for (int64_t at = 0; at < n; at += (int64_t) kChunkSamples) {
+                 const size_t m = std::min(kChunkSamples, (size_t) (n - at));
+-                const std::vector<int16_t> pcm = pcm16(samples + at, m);
++                auto pcm = pcm16(samples + at, m);
++                if (job.file_gain != 1.0f) {
++                    // Match the file writer: quantize first, then multiply in float and round down.
++                    // Trim emits one complete line. Fade its edges, not each transport chunk.
++                    const bool fade = job.request.repair == PauseRepair::Trim;
++                    constexpr int64_t width = 240;
++                    if (fade && n < 2 * width) throw RequestError("invalid_argument", "short line", "repair_pauses");
++                    const size_t first = fade ? std::clamp<int64_t>(width - at, 0, m) : 0;
++                    const size_t last = fade ? std::clamp<int64_t>(n - width - at, 0, m) : m;
++                    auto edge = [&](size_t i) {
++                        audible |= pcm[i] != 0;
++                        float v = pcm[i];
++                        const int64_t pos = at + static_cast<int64_t>(i);
++                        constexpr double step = 1.0 / (width - 1);
++                        v *= std::min(pos, n - 1 - pos) * step;
++                        pcm[i] = static_cast<int16_t>(std::floor(v * job.file_gain));
++                    };
++                    for (size_t i = 0; i < first; ++i) edge(i);
++                    for (size_t i = first; i < last; ++i) {
++                        audible |= pcm[i] != 0;
++                        pcm[i] = static_cast<int16_t>(std::floor(pcm[i] * job.file_gain));
++                    }
++                    for (size_t i = last; i < m; ++i) edge(i);
++                }
+                 write_line("{\"type\":\"chunk\",\"id\":" + json_string(job.id) + ",\"seq\":" + std::to_string(seq++) + ",\"pcm\":\"" +
+                     base64(reinterpret_cast<const uint8_t *>(pcm.data()), m * 2) + "\"}");
+@@ -100,4 +125,6 @@
+         const Request & r = job.request;
+         const Spoken spoken = speak_text(synth, r, r.text, *job.voice, job.voice_none, Split::Refused, send);
++        if (job.file_gain != 1.0f && !audible)
++            throw RequestError("invalid_argument", "音声が空です。", "file_gain");
+         const Synthesizer::Result & result = spoken.totals;
+         char times[160];
+@@ -344,4 +371,12 @@
+                 if (key != "type" && key != "id" && key != "text" && key != "sample_rate") values[key] = value;
+             }
++            float file_gain = 1.0f;
++            if (auto it = values.find("file_gain"); it != values.end()) {
++                const auto gain = std::get_if<double>(&it->second);
++                if (!gain || !(*gain > 0 && *gain <= 1))
++                    throw RequestError("invalid_argument", "expected gain in (0, 1]", "file_gain");
++                file_gain = static_cast<float>(*gain);
++                values.erase(it);
++            }
+             PauseRepair repair = PauseRepair::Off;
+             if (auto it = values.find("repair_pauses"); it != values.end()) {
+@@ -379,5 +414,5 @@
+                 };
+             }
+-            Job job{id, std::move(r), &found->second, found->first == "none"};
++            Job job{id, std::move(r), &found->second, found->first == "none", file_gain};
+             if (lanes) lanes->push(std::move(job));
+             else speak(synth, job);
