@@ -6,6 +6,13 @@ from pronunciation import Dictionary, default_dictionary, reading_key
 
 
 class TestDictionary(unittest.TestCase):
+    def setUp(self):
+        # These exact strings are the committed Layer 1 baseline and must
+        # also be reproducible when a local corpus dictionary is installed.
+        from pronunciation import use_layer0
+
+        self.enterContext(use_layer0.set(False))
+
     def test_read_numbers_by_context_only(self):
         pronounce = default_dictionary()
         for line, expected in (

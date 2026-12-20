@@ -1,0 +1,12 @@
+{
+  "audio_error": "音声の読み取りに失敗",
+  "verified_copy": "同名のpartsを優先した検証用コピー",
+  "verified_variant": "同名のpartsと波形が異なる検証用音声",
+  "haas_incomplete": "Haasの認識が途中で終了し、完全な原稿もない",
+  "unintelligible": "使用できる認識文も確認済みの原稿もない",
+  "music": "音楽の重なりを検出",
+  "laughter": "笑い声の重なりを検出",
+  "singing": "歌唱を検出",
+  "non_speech": "効果音や物音が主体で、単独の発話として使いにくい",
+  "other_speaker": "別の話者の発話または会話が混入"
+}

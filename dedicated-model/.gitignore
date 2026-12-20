@@ -1,0 +1,11 @@
+# Allow only source, reason codes and the aggregate release report.
+/*
+!/.gitignore
+!/README.md
+!/scripts/
+/scripts/*
+!/scripts/*.py
+!/scripts/held.json
+!/reports/
+/reports/*
+!/reports/stage1-summary.md

@@ -3,9 +3,12 @@
 import json
 import re
 import unicodedata
+from contextvars import ContextVar
 from datetime import date
 from functools import cache
 from pathlib import Path
+
+from term_matcher import Matcher
 
 PROJECT = Path(__file__).resolve().parents[1] / "config/dictionary.json"
 TAG = r"\[[^\]\n]*\]|<[^>\n]*>"
@@ -86,15 +89,16 @@ def _load(path):
     return data
 
 
-def _literal(word, *, widths=False):
-    prefix = word[0] if word[0] in "≠≒＝=" else ""
-    term = word[len(prefix) :]
-    if widths and re.fullmatch(r"[A-Za-z][A-Za-z0-9_-]*", term):
-        pattern = re.escape(prefix) + "".join(
-            f"[{re.escape(c)}{chr(ord(c) + 0xFEE0)}]" for c in term
-        )
-    else:
-        pattern = re.escape(word)
+LAYER0 = PROJECT.parents[1] / "dedicated-model/data/layer0.jsonl"
+SPECIAL = re.compile(
+    rf"(?P<keep>{KEEP})|(?P<numbers>{NUMBER_PAIR})|"
+    rf"(?<!{WORD_CHAR})[a-zA-Z][a-zA-Z0-9]+(?!{WORD_CHAR})"
+)
+use_layer0 = ContextVar("use_layer0", default=True)
+
+
+def _literal(word):
+    pattern = re.escape(word)
     if re.fullmatch(WORD_CHAR, word[0]):
         pattern = rf"(?<!{WORD_CHAR})" + pattern
     if re.fullmatch(WORD_CHAR, word[-1]):
@@ -102,19 +106,26 @@ def _literal(word, *, widths=False):
     return pattern
 
 
+def generated_entries():
+    if not LAYER0.exists():
+        return {}
+    with LAYER0.open(encoding="utf8") as f:
+        return _entries((r["word"], r["kana"]) for r in map(json.loads, f))
+
+
+def _boundaries(text):
+    return {0, *(token.end() for token in tokenizer().tokenize(text))}
+
+
 class Dictionary:
-    def __init__(self, extra=None):
-        self.entries = _load(PROJECT)
+    def __init__(self, extra=None, *, base=None):
+        self.curated = _load(PROJECT)
         if extra is not None:
-            self.entries.update(_load(extra))
-        terms = "|".join(
-            _literal(w, widths=True)
-            for w in sorted(self.entries, key=len, reverse=True)
-        )
-        self.pattern = re.compile(
-            rf"(?P<keep>{KEEP})|(?P<term>{terms})|(?P<numbers>{NUMBER_PAIR})|"
-            rf"(?<!{WORD_CHAR})[a-zA-Z][a-zA-Z0-9]+(?!{WORD_CHAR})"
-        )
+            self.curated.update(_load(extra))
+        if base is None:
+            base = generated_entries() if use_layer0.get() else {}
+        self.entries = base | self.curated
+        self.pattern = Matcher((base, self.curated), SPECIAL, WORD_CHAR, _boundaries)
 
     def __call__(self, line):
         return self.pattern.sub(self._replace, line)
@@ -124,19 +135,22 @@ class Dictionary:
         if match.lastgroup == "keep":
             return word
         if match.lastgroup == "term":
-            # Keep a leading ＝ distinct from = for script-specific readings.
-            if word not in self.entries:
-                prefix = "＝" if word.startswith("＝") else ""
-                word = prefix + unicodedata.normalize("NFKC", word[len(prefix) :])
-            return self.entries[word]
+            return self.entries[match.key]
         if match.lastgroup == "numbers":
             return _number_pair(match)
         return _public_reading(word)
 
 
 @cache
+def _dictionary(enabled):
+    return Dictionary(base=generated_entries() if enabled else {})
+
+
 def default_dictionary():
-    return Dictionary()
+    return _dictionary(use_layer0.get())
+
+
+default_dictionary.cache_clear = _dictionary.cache_clear
 
 
 def transcript_spelling(text):
@@ -157,9 +171,14 @@ def transcript_spelling(text):
 
 
 def reading_key(text):
+    dictionary = default_dictionary()
+    spelling = dictionary.pattern.sub(
+        lambda m: dictionary.entries[m.key] if m.lastgroup == "term" else m.group(),
+        transcript_spelling(text),
+    )
     return "".join(
         c
-        for token in tokenizer().tokenize(transcript_spelling(text))
+        for token in tokenizer().tokenize(spelling)
         if any(ch.isalnum() for ch in token.surface())
         for c in ("ワタシ" if token.surface() == "私" else token.reading_form().lower())
         if c.isalnum()
