@@ -7,9 +7,14 @@ from pathlib import Path
 
 def resolve(root, steps=4, decoder=None):
     folder = root / "models"
+    if steps not in (None, 2, 4):
+        raise ValueError("PDD は2または4ステップです。")
+    if decoder == "fast-24k":
+        variant = "mf" if steps is None else f"pdd{steps}"
+        local = folder / f"{variant}.gguf"
+        model = str(local) if steps and local.is_file() else pull(root, variant)
+        return model, ["--codec-decoder", decoder]
     if steps is not None:
-        if steps not in (2, 4):
-            raise ValueError("PDD は2または4ステップです。")
         decoder = decoder or "dena-768"
         model = folder / f"pdd{steps}.gguf"
         sidecar = folder / f"{decoder}.gguf"

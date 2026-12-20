@@ -941,8 +941,8 @@ def main():
     )
     parser.add_argument(
         "--decoder",
-        choices=("dena-768", "dena-384"),
-        help="任意の軽量デコーダー。本人の明示的な同意がある声に限ります。省略時は標準。",
+        choices=("dena-768", "dena-384", "fast-24k"),
+        help="fast-24k は24 kHzで生成し48 kHzで保存します。本人の明示的な同意がある声に限ります。",
     )
     src.add_argument(
         "--list-voices", action="store_true", help="手元にあるボイス名を一覧表示"
@@ -1309,6 +1309,11 @@ def main():
         args.match = not (args.score or other_mode or args.pdd is not None)
     if other_mode and args.seed is None and args.phrasing is None:
         args.seed = GENTLE_SEED if gentle else 75275
+    if args.decoder == "fast-24k" and (args.repair_pauses or args.retake or args.match):
+        parser.error(
+            "fast-24k は間の修正や部分読み直しに対応していません。"
+            "--repair-pauses、--retake、--match を外し、MF では --no-match を指定してください。"
+        )
     if args.reference_dir and not (args.score or args.match or args.polish):
         parser.error(
             "--reference-dir は --score、--match、--polish のいずれかと一緒に使ってください。"

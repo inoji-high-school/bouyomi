@@ -195,6 +195,24 @@ class TestSpeech(unittest.TestCase):
 
             pull.assert_not_called()
 
+    @patch("speech_models.pull", side_effect=lambda root, variant: f"{variant}.gguf")
+    def test_fast_decoder_uses_runtime_weights_without_dena_files(self, pull):
+        with (
+            TemporaryDirectory() as tmp,
+            patch("speak.ROOT", Path(tmp)),
+            patch.dict("sys.modules", irodori_worker=Mock()) as modules,
+        ):
+            folder = Path(tmp) / "models"
+            folder.mkdir()
+            local = folder / "pdd2.gguf"
+            local.touch()
+            for steps, model in [(2, str(local)), (4, "pdd4.gguf"), (None, "mf.gguf")]:
+                worker(Voice("none"), pdd=steps, decoder="fast-24k")
+                cmd = modules["irodori_worker"].Worker.call_args.args[0]
+                self.assertEqual(cmd[2:5], [model, "--codec-decoder", "fast-24k"])
+                self.assertNotIn("--decoder", cmd)
+            self.assertEqual(pull.call_count, 2)
+
     def test_fast_keeps_four_steps_and_disables_pause_retries(self):
         with (
             TemporaryDirectory() as tmp,
@@ -336,6 +354,11 @@ class TestSpeech(unittest.TestCase):
     def test_speed_and_continuation_reject_incompatible_requests(self):
         for flags in (
             ["--balanced", "--turbo"],
+            ["--balanced", "--decoder", "fast-24k"],
+            ["--turbo", "--decoder", "fast-24k"],
+            ["--repair-pauses", "--decoder", "fast-24k"],
+            ["--retake", "--decoder", "fast-24k"],
+            ["--match", "--decoder", "fast-24k"],
             ["--balanced", "--full"],
             ["--balanced", "--pdd", "2"],
             ["--balanced", "--mf"],
