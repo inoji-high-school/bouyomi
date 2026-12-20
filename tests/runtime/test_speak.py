@@ -171,22 +171,22 @@ class TestSpeech(unittest.TestCase):
             v = Mock()
             folder = Path(tmp) / "models"
             folder.mkdir()
-            worker(v, pdd=4)
+            worker(v, pdd=4, decoder="dena-768")
             self.assertEqual(
                 launch.call_args.args[0][2:5],
                 ["pdd4.gguf", "--codec-decoder", "w768-48k"],
             )
-            worker(v, turbo=True, pdd=4)
+            worker(v, turbo=True, pdd=4, decoder="dena-384")
             self.assertEqual(
                 launch.call_args.args[0][2:5],
                 ["pdd4.gguf", "--codec-decoder", "w384-48k"],
             )
             pull.assert_called_with(Path(tmp), "pdd4")
             pull.reset_mock()
-            for steps, decoder in [(4, None), (2, "dena-384")]:
+            for steps, decoder in [(4, "dena-768"), (2, "dena-384")]:
                 model = folder / f"pdd{steps}.gguf"
                 model.touch()
-                light = folder / f"{decoder or 'dena-768'}.gguf"
+                light = folder / f"{decoder}.gguf"
                 light.touch()
                 worker(v, pdd=steps, decoder=decoder)
                 cmd = launch.call_args.args[0]
@@ -287,7 +287,16 @@ class TestSpeech(unittest.TestCase):
             engine.speak.return_value = (clip, None)
             path = Path(tmp) / "balanced.wav"
             with patch(
-                "sys.argv", ["bouyomi", "--balanced", "声。\n次。", "-o", str(path)]
+                "sys.argv",
+                [
+                    "bouyomi",
+                    "--balanced",
+                    "--decoder",
+                    "dena-768",
+                    "声。\n次。",
+                    "-o",
+                    str(path),
+                ],
             ):
                 main()
             self.assertTrue(launch.call_args.kwargs["pack_int8"])
@@ -303,6 +312,43 @@ class TestSpeech(unittest.TestCase):
                 self.assertEqual(
                     f.getnframes(), len(clip) + sum(phrasing(None, None, 2).pauses)
                 )
+
+    def test_fast_repair_reaches_saved_audio_without_worker_repair(self):
+        import numpy as np
+        import soundfile as sf
+
+        with (
+            TemporaryDirectory() as tmp,
+            patch("speak.worker") as launch,
+            patch("speak.finish_single_voice"),
+            patch("speak.os.chdir"),
+        ):
+            engine = launch.return_value
+            engine.rate = 48000
+            pcm = np.full((80, 240), 8, dtype="<i2")
+            pcm[:10] = 4000
+            pcm[32:35] = 600
+            engine.speak.return_value = (pcm.tobytes(), None)
+            for i, flags in enumerate(
+                (
+                    [],
+                    ["--balanced"],
+                    ["--balanced", "--decoder", "fast-24k"],
+                    ["--repair-pauses", "--decoder", "fast-24k"],
+                )
+            ):
+                path = Path(tmp) / f"fast-{i}.wav"
+                with patch(
+                    "sys.argv",
+                    ["bouyomi", *flags, "--seed", "42", "声。", "-o", str(path)],
+                ):
+                    main()
+                self.assertNotIn("repair_pauses", engine.speak.call_args.kwargs)
+                samples, rate = sf.read(path, dtype="int16")
+                self.assertEqual(rate, 48000)
+                self.assertEqual(samples.size, pcm.size)
+                self.assertGreater(samples[0], 2000)
+                self.assertEqual(samples[32 * 240], samples[20 * 240])
 
     def test_default_uses_balanced_and_full_selects_float_standard(self):
         with (
@@ -346,6 +392,7 @@ class TestSpeech(unittest.TestCase):
                 voice=Voice("demo"),
                 shared_engine=engine,
                 turbo=True,
+                decoder="dena-768",
                 repair_pauses=True,
             )
             self.assertEqual(duration, 0.1)
@@ -354,9 +401,8 @@ class TestSpeech(unittest.TestCase):
     def test_speed_and_continuation_reject_incompatible_requests(self):
         for flags in (
             ["--balanced", "--turbo"],
-            ["--balanced", "--decoder", "fast-24k"],
+            ["--balanced", "--decoder", "dena-384"],
             ["--turbo", "--decoder", "fast-24k"],
-            ["--repair-pauses", "--decoder", "fast-24k"],
             ["--retake", "--decoder", "fast-24k"],
             ["--match", "--decoder", "fast-24k"],
             ["--balanced", "--full"],
@@ -524,6 +570,7 @@ class TestSpeech(unittest.TestCase):
                     shared_engine=engine,
                     pronounce=lambda line: line,
                     turbo=turbo,
+                    decoder="dena-768",
                     repair_pauses=True,
                 )
                 return duration, dest.read_bytes()
@@ -568,7 +615,7 @@ class TestSpeech(unittest.TestCase):
             worker(Mock(), turbo=True)
             self.assertEqual(
                 launch.call_args.args[0][2:5],
-                ["pdd2.gguf", "--codec-decoder", "w384-48k"],
+                ["pdd2.gguf", "--codec-decoder", "fast-24k"],
             )
             pull.assert_called_once_with(Path(tmp), "pdd2")
             pull.reset_mock()
@@ -579,7 +626,7 @@ class TestSpeech(unittest.TestCase):
             cmd = launch.call_args.args[0]
             self.assertEqual(
                 cmd[2:5],
-                [str(folder / "pdd2.gguf"), "--decoder", str(folder / "dena-384.gguf")],
+                [str(folder / "pdd2.gguf"), "--codec-decoder", "fast-24k"],
             )
             self.assertEqual(cmd[cmd.index("--precision") + 1], "int8")
             self.assertTrue(launch.call_args.kwargs["pack_int8"])
@@ -657,10 +704,10 @@ class TestSpeech(unittest.TestCase):
             cmd = launch.call_args.args[0]
             self.assertEqual(
                 cmd[2:5],
-                [str(models / "pdd4.gguf"), "--decoder", str(models / "dena-384.gguf")],
+                [str(models / "pdd4.gguf"), "--codec-decoder", "fast-24k"],
             )
             self.assertTrue(launch.call_args.kwargs["pack_int8"])
-            self.assertEqual(engine.speak.call_args.kwargs["repair_pauses"], "keep")
+            self.assertNotIn("repair_pauses", engine.speak.call_args.kwargs)
             self.assertTrue(path.is_file())
             finish.assert_not_called()
 

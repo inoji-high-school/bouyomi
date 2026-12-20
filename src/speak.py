@@ -201,8 +201,6 @@ def worker(
     if pdd is _PRESET_PDD:
         pdd = 2 if turbo else DEFAULT_PDD
     if turbo:
-        if decoder is None:
-            decoder = "fast-24k"
         fast = True
     registrations = []
     for item in (voice, *additional_voices):
@@ -317,8 +315,8 @@ def float_samples(pcm):
     return np.multiply(np.frombuffer(pcm, dtype="<i2"), 1 / 32768, dtype=np.float32)
 
 
-def synthesize_line(engine, line, i, **options):
-    return float_samples(synthesize_pcm(engine, line, i, **options))
+def synthesize_line(engine, line, i, *, read_pcm=float_samples, **options):
+    return read_pcm(synthesize_pcm(engine, line, i, **options))
 
 
 OUTPUT_GAIN = 10 ** (-3.5 / 20)
@@ -361,7 +359,15 @@ def reply_writer(dest):
             yield out.writeframesraw
 
 
-def save_replies(dest, plan, requests):
+def fade_edges(samples):
+    import numpy as np
+
+    ramp = np.linspace(0, 1, 240)
+    samples[:240] *= ramp
+    samples[-240:] *= ramp[::-1]
+
+
+def save_replies(dest, plan, requests, *, waveform_repair=False):
     """Stream gain-adjusted PCM to the requested encoder in line order."""
     frames = 0
     with reply_writer(dest) as write:
@@ -374,7 +380,18 @@ def save_replies(dest, plan, requests):
         for i, synthesize in enumerate(requests):
             send(bytes(plan.pauses[i] * 2))
             start = frames
-            synthesize(file_gain=OUTPUT_GAIN, on_chunk=send)
+            if waveform_repair:
+                import numpy as np
+
+                from pause_repair import repair_pauses
+
+                multi = len(plan.seeds) > 1
+                samples = repair_pauses(float_samples(synthesize()), trim=multi)
+                if multi:
+                    fade_edges(samples)
+                send(np.floor(samples * OUTPUT_GAIN * 32768).astype("<i2").tobytes())
+            else:
+                synthesize(file_gain=OUTPUT_GAIN, on_chunk=send)
             if frames == start:
                 raise RuntimeError("音声が空です。")
             print(
@@ -461,9 +478,7 @@ def render(
 ):
     if pdd is _PRESET_PDD:
         pdd = 2 if turbo else DEFAULT_PDD
-    if decoder is None and repair_pauses:
-        # fast-24k は間の直しに未対応なので、既定の dena-768 を使う。
-        decoder = "dena-768"
+    waveform_repair = repair_pauses and speech_models.uses_fast_decoder(pdd, decoder)
     pending = (
         startup_pool.submit(_prepare_reading) if startup_pool is not None else None
     )
@@ -502,7 +517,7 @@ def render(
                 "steady": steady,
                 "style": style,
             }
-            if repair_pauses:
+            if repair_pauses and not waveform_repair:
                 options["repair_pauses"] = "trim" if len(lines) > 1 else "keep"
             if plan.instructions is not None and plan.instructions[i] is not None:
                 options["instructions"] = plan.instructions[i]
@@ -527,10 +542,12 @@ def render(
                 partial(synthesize_pcm, engine, pronounce(line), i, **line_options(i))
                 for i, line in enumerate(lines)
             )
-            return save_replies(dest, plan, requests)
+            return save_replies(dest, plan, requests, waveform_repair=waveform_repair)
 
         import numpy as np
         import soundfile as sf
+
+        import pause_repair
 
         if pending_speaker is not None:
             from matching import refine
@@ -542,6 +559,13 @@ def render(
         out = resources.enter_context(
             sf.SoundFile(dest, "x", samplerate=RATE, channels=1, subtype="PCM_16")
         )
+
+        def read_pcm(pcm):
+            samples = float_samples(pcm)
+            if waveform_repair:
+                return pause_repair.repair_pauses(samples, trim=len(lines) > 1)
+            return samples
+
         spoken_lines = map(pronounce, lines)
         batch = None
         if parallel > 1:
@@ -557,12 +581,14 @@ def render(
 
         previous = None
         for i, (line, spoken) in enumerate(zip(lines, spoken_lines, strict=True)):
-            synthesize = partial(synthesize_line, engine, spoken, i, **line_options(i))
+            synthesize = partial(
+                synthesize_line, engine, spoken, i, read_pcm=read_pcm, **line_options(i)
+            )
             if previous is not None:
                 synthesize = partial(synthesize, previous=previous)
             if pdd is None and (mf_steps is not None or check_articulation):
                 synthesize = partial(synthesize, steps=mf_steps or STANDARD_STEPS)
-            x = synthesize() if batch is None else float_samples(next(batch))
+            x = synthesize() if batch is None else read_pcm(next(batch))
             if i == 0 and pending is not None and pdd is not None:
                 pending.result()
             seed = plan.seeds[i]
@@ -646,17 +672,10 @@ def render(
                     spoken,
                     (y * 32768).clip(-32768, 32767).astype("<i2").tobytes(),
                 )
-            # Repair uses the original activity bounds inside the decoder.
             if len(lines) > 1 and not repair_pauses:
-                frames = x[: len(x) // 480 * 480].reshape(-1, 480)
-                active = np.flatnonzero(np.mean(frames**2, axis=1) > 10 ** (-48 / 10))
-                if not active.size:
-                    raise RuntimeError("発声部分が見つかりません。")
-                y = y[max(0, active[0] - 7) * 480 : (active[-1] + 11) * 480]
+                y = y[pause_repair.trim_bounds(x)]
             if len(lines) > 1:
-                ramp = np.linspace(0, 1, 240)
-                y[:240] *= ramp
-                y[-240:] *= ramp[::-1]
+                fade_edges(y)
             if radio_pauses is not None:
                 from filler_pauses import adjust
 
@@ -884,12 +903,12 @@ def main():
     parser.add_argument(
         "--balanced",
         action="store_true",
-        help="PDD 4と幅768を8ビットで計算し、間の短い雑音と高音や語尾の震えを補正",
+        help="PDD 4を8ビットで計算し、間の短い雑音と高音や語尾の震えを補正",
     )
     parser.add_argument(
         "--full",
         action="store_true",
-        help="PDD 4と幅768を32ビットで計算し、間の調整と高音の補正を使う。指定がなければ --balanced が既定",
+        help="PDD 4を32ビットで計算し、間の調整と高音の補正を使う。指定がなければ --balanced が既定",
     )
     parser.add_argument(
         "--repair-pauses",
@@ -899,7 +918,7 @@ def main():
     parser.add_argument(
         "--turbo",
         action="store_true",
-        help="w384と8ビットの重みを使い、高音補正と読み直しを省略。既定はPDD 2（未取得なら約1.76 GBを自動取得）。標準モデルを使うには --pdd 4",
+        help="fast-24kと8ビットの重みを使い、高音補正と読み直しを省略。既定はPDD 2（未取得なら約1.76 GBを自動取得）。標準モデルを使うには --pdd 4",
     )
     parser.add_argument(
         "--stream-chunks",
@@ -1112,13 +1131,13 @@ def main():
             args.fast
             or args.turbo
             or args.pdd is not None
-            or args.decoder
+            or args.decoder == "dena-384"
             or args.smooth
             or args.polish
             or args.mode == "bright"
         ):
             parser.error(
-                "--balanced は速度・モデル・補正の指定や明るい演技と併用できません。"
+                "--balanced はdena-384、速度・モデル・補正の指定や明るい演技と併用できません。"
             )
         args.pdd = 4
         args.fast = True
@@ -1314,10 +1333,10 @@ def main():
         args.match = not (args.score or other_mode or args.pdd is not None)
     if other_mode and args.seed is None and args.phrasing is None:
         args.seed = GENTLE_SEED if gentle else 75275
-    if args.decoder == "fast-24k" and (args.repair_pauses or args.retake or args.match):
+    if args.decoder == "fast-24k" and (args.retake or args.match):
         parser.error(
-            "fast-24k は間の修正や部分読み直しに対応していません。"
-            "--repair-pauses、--retake、--match を外し、MF では --no-match を指定してください。"
+            "fast-24k は部分読み直しに対応していません。"
+            "--retake、--match を外し、MF では --no-match を指定してください。"
         )
     if args.reference_dir and not (args.score or args.match or args.polish):
         parser.error(
