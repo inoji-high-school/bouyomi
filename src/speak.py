@@ -180,7 +180,7 @@ def add_pdd_option(parser):
         "--pdd",
         type=int,
         choices=(2, 4),
-        help="標準は DeNA PDD 4ステップ。デコーダーの既定は dena-768。本人の同意がある声に限ります。",
+        help="標準は DeNA PDD 4ステップ。デコーダーの既定は fast-24k。本人の同意がある声に限ります。",
     )
 
 
@@ -201,7 +201,9 @@ def worker(
     if pdd is _PRESET_PDD:
         pdd = 2 if turbo else DEFAULT_PDD
     if turbo:
-        decoder, fast = "dena-384", True
+        if decoder is None:
+            decoder = "fast-24k"
+        fast = True
     registrations = []
     for item in (voice, *additional_voices):
         if item.name == MODEL_VOICE:
@@ -459,6 +461,9 @@ def render(
 ):
     if pdd is _PRESET_PDD:
         pdd = 2 if turbo else DEFAULT_PDD
+    if decoder is None and repair_pauses:
+        # fast-24k は間の直しに未対応なので、既定の dena-768 を使う。
+        decoder = "dena-768"
     pending = (
         startup_pool.submit(_prepare_reading) if startup_pool is not None else None
     )

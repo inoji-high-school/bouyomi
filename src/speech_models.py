@@ -9,6 +9,8 @@ def resolve(root, steps=4, decoder=None):
     folder = root / "models"
     if steps not in (None, 2, 4):
         raise ValueError("PDD は2または4ステップです。")
+    if decoder is None and steps is not None:
+        decoder = "fast-24k"
     if decoder == "fast-24k":
         variant = "mf" if steps is None else f"pdd{steps}"
         local = folder / f"{variant}.gguf"
