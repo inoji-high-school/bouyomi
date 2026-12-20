@@ -164,7 +164,9 @@ bouyomi --dictionary voices/words.json '日本橋の朝市に行きます。'
 
 ## 読み間違いを調べる
 
-必要な場合だけ、開発用のセットアップ後に Whisper Small を取得します。
+[Haas の準備と録音から間を測る手順](docs/development.md#認識モデルを選ぶ)を参照してください。Haas を用意すると `--check-reading` で優先して使います。自分の録音に合わせて「あの」「えっと」の前後の間を調整するには `--radio-pauses` を指定します。
+
+Whisper Small を使う場合は開発用のセットアップ後に次を実行します。
 
 ```sh
 uv run --locked --dev hf download openai/whisper-small --revision 973afd24965f72e36ca33b3055d56a652f456b4d --include '*.json' --include merges.txt --include model.safetensors

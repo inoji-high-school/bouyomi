@@ -105,7 +105,7 @@ uv run --locked --dev ty check src bench tests
 
 ## 読み間違いを調べる
 
-| 確かめたいこと | 使うもの | Whisper |
+| 確かめたいこと | 使うもの | 音声認識 |
 | --- | --- | --- |
 | 辞書が「TTS」をどう変換したか | [`--print-reading`](usage.md#単語の読みを指定する) で合成前の文を表示 | 不要 |
 | 声が手元の録音にどれだけ似ているか | [`--match`](usage.md#録音と比較して読み上げる場合) で声を比較 | 不要 |
@@ -113,12 +113,28 @@ uv run --locked --dev ty check src bench tests
 
 `--check-reading` は任意の検証です。通常の読み方と `--mode gentle` で使えます。声質や抑揚は音声を聴いて確認してください。
 
-**この検証を初めて行うときだけ**、開発用のセットアップ後に [Whisper Small](https://huggingface.co/openai/whisper-small) を取得します。
+### 認識モデルを選ぶ
+
+`--check-reading` は次のモデルファイルがあれば [Haas-ja-v1.5](https://github.com/nyosegawa/speech.cpp/blob/v0.20.0/docs/models/haas.md) を使います。なければ Whisper Small を使います。通常の読み上げにはどちらも不要です。
+
+Apple Silicon の Mac で Haas を準備する場合は、[speech.cpp v0.20.0](https://github.com/nyosegawa/speech.cpp/releases/tag/v0.20.0) の macOS arm64 Metal 版を取得します。配布元の `SHA256SUMS` と照合し、展開した `speech` と `libspeech.4.dylib` を `bin/haas/` に置きます。
+
+```sh
+bin/haas/speech pull haas-ja-v1.5
+```
+
+出力された GGUF を `models/Haas-629M-ja-v1.5-Q8_0.gguf` に置きます。シンボリックリンクでも使えます。リンク切れや認識エラーがあれば処理は止まります。Haas は言いよどみを残す `verbatim` を使い、原稿や声ごとの Whisper 用の語彙を渡しません。
+
+Whisper を使う場合は、開発用のセットアップ後に [Whisper Small](https://huggingface.co/openai/whisper-small) を取得します。
 
 ```sh
 uv run --locked --dev hf download openai/whisper-small --revision 973afd24965f72e36ca33b3055d56a652f456b4d \
-  --include '*.json' merges.txt model.safetensors
+  --include '*.json' --include merges.txt --include model.safetensors
 ```
+
+### 読み上げながら照合する
+
+認識器を固定する場合はコマンドの前に `BOUYOMI_ASR=whisper` または `BOUYOMI_ASR=haas` を付けます。これは `--check-reading` だけに効きます。
 
 **検証時**は標準の読み方に `--check-reading` を付けます。次の例は比較用の録音がない環境でも動きます。認識は手元で行い、その分だけ処理時間が増えます。
 
@@ -143,6 +159,32 @@ uv run --locked --dev hf download openai/whisper-small --revision 973afd24965f72
 **不一致があったら、まず音声を聴いてください。**
 
 上の [喫茶店の台本](../examples/coffee.txt) では、冒頭の「あのね」が聞こえていても、Whisper が「今日は」から書き起こすことがありました。この場合、辞書の修正は不要です。実際に誤読した単語だけを辞書に追加してください。自動登録はしません。
+
+### 保存した録音を話者ごとに確認する
+
+Haas を準備して、30秒以内の WAV を指定します。1ファイルごとにファイル名と認識結果を JSON で表示します。声の登録や録音の編集は行いません。
+
+```sh
+.venv/bin/python bench/transcribe_haas.py take.wav
+.venv/bin/python bench/transcribe_haas.py --speaker sample.wav take.wav
+```
+
+`sample.wav` には対象の人だけが話す0.5〜30秒の音声を使います。本人が話していない録音でも別人の発言を返すことがあります。素材を選ぶときは元の音声を聴いてください。出力には非公開の発言が含まれることがあります。
+
+
+### 言いよどみの前後にある間を録音に近づける
+
+Haas を準備し、話者が一人で話す48 kHzモノラルの WAV を用意します。1ファイルは30秒以内です。次の例では、録音を `recordings/default/` に入れています。
+
+```sh
+mkdir -p output
+.venv/bin/python bench/measure_pauses.py recordings/default/*.wav -o output/pauses.json
+./bouyomi --radio-pauses output/pauses.json 'あの、明日もここで待ってますね。'
+```
+
+測定ファイルには「あの」「えっと」の直前と直後を分けて、間の長さを10ミリ秒単位で保存します。既存ファイルは上書きしません。間を測れた例が同じ語の同じ側に3件以上あるときだけ、その中央値を使います。
+
+標準または gentle のファイル合成で使えます。原稿で独立した語を探し、Haas の句読点の時刻と波形上の間が対応する場所で、中央値との差の半分だけ静かな部分を伸縮します。変更は1か所につき最大100ミリ秒です。30秒を超える区間や十分な静けさがない場所は変えません。語や間を新たに挿入する処理はありません。指定を省くと通常の合成に戻ります。
 
 ### 数字や英語の読みをカナで確かめる
 

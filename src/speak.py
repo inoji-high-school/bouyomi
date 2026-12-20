@@ -442,6 +442,7 @@ def render(
     auto_pauses=False,
     before_pause_adjustment=None,
     pronounce=None,
+    radio_pauses=None,
     transcribe=None,
     shared_engine=None,
     decoder=None,
@@ -651,6 +652,10 @@ def render(
                 ramp = np.linspace(0, 1, 240)
                 y[:240] *= ramp
                 y[-240:] *= ramp[::-1]
+            if radio_pauses is not None:
+                from filler_pauses import adjust
+
+                y = adjust(y, spoken, radio_pauses)
             gap = np.zeros(plan.pauses[i], dtype="float32")
             if drafts is not None:
                 drafts.extend((gap, y))
@@ -961,9 +966,15 @@ def main():
         "--print-reading", action="store_true", help="合成に使う表記だけを表示"
     )
     parser.add_argument(
+        "--radio-pauses",
+        type=Path,
+        metavar="JSON",
+        help="録音から測った言いよどみ前後の間を使う",
+    )
+    parser.add_argument(
         "--check-reading",
         action="store_true",
-        help="開発・品質検証用。Whisper Small で標準と gentle の読みを照合し、不一致の区間を一度読み直す",
+        help="開発・品質検証用。音声認識で標準と gentle の読みを照合し、不一致の区間を一度読み直す",
     )
     parser.add_argument(
         "--auto-pauses",
@@ -1203,6 +1214,20 @@ def main():
         )
     if args.list_voices and (args.decoder or args.mf):
         parser.error("--list-voices と --mf、--decoder は併用できません。")
+    if args.radio_pauses and (
+        args.stream
+        or args.turbo
+        or args.score
+        or args.print_reading
+        or args.list_voices
+        or args.mf
+        or args.match
+        or args.focus
+        or args.phrasing
+        or args.polish
+        or args.continue_lines
+    ):
+        parser.error("--radio-pauses は標準または gentle のファイル合成用です。")
     if args.list_voices:
         for name in voice_names():
             print(name)
@@ -1258,6 +1283,13 @@ def main():
     other_mode = args.retake or args.steady or args.smooth or args.polish or args.mode
     standard = not other_mode and args.style is None and args.phrasing is None
     check_articulation = (standard or gentle) and not args.focus
+    radio_pauses = None
+    if args.radio_pauses:
+        if not check_articulation:
+            parser.error("--radio-pauses は標準または gentle で指定してください。")
+        from filler_pauses import load_profile
+
+        radio_pauses = load_profile(args.radio_pauses)
     if args.auto_pauses and not check_articulation:
         parser.error(
             "--auto-pauses は標準の読み方か --mode gentle で指定してください。"
@@ -1453,7 +1485,8 @@ def main():
             check_articulation=(check_articulation or bright) and not args.turbo,
             auto_pauses=check_articulation and args.auto_pauses is not False,
             pronounce=pronounce,
-            transcribe=load_transcriber(voice.whisper_prompt)
+            radio_pauses=radio_pauses,
+            transcribe=load_transcriber(voice.whisper_prompt, prefer_haas=True)
             if args.check_reading
             else None,
         )

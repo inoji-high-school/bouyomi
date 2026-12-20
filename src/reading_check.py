@@ -1,9 +1,11 @@
 """Check a single standard take using a local Japanese transcription."""
 
 import json
+import os
 import sys
 from datetime import UTC, datetime
 
+import haas
 from pronunciation import reading_key
 
 MODEL = "openai/whisper-small"
@@ -11,7 +13,18 @@ REVISION = "973afd24965f72e36ca33b3055d56a652f456b4d"
 MAX_SAMPLES = 30 * 48000
 
 
-def load_transcriber(vocabulary, *, local_model=None):
+def load_transcriber(vocabulary, *, local_model=None, prefer_haas=False):
+    if prefer_haas and local_model is None:
+        backend = os.getenv("BOUYOMI_ASR", "auto")
+        if backend not in {"auto", "haas", "whisper"}:
+            raise ValueError(
+                "BOUYOMI_ASR は auto / haas / whisper から選んでください。"
+            )
+        if backend == "haas" or (
+            backend == "auto" and (haas.MODEL.is_symlink() or haas.MODEL.exists())
+        ):
+            return haas.transcribe
+
     from scipy.signal import resample_poly
 
     try:
