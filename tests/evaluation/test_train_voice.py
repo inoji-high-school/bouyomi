@@ -352,6 +352,7 @@ class TestTrainVoice(unittest.TestCase):
                 ], None
 
             def encode(cmd, **kwargs):
+                self.assertEqual(cmd[1:4], ["voice", "--model", "pdd4.gguf"])
                 cmd[-1].write_bytes(b"GGUFdemo")
 
             with (
@@ -361,6 +362,9 @@ class TestTrainVoice(unittest.TestCase):
                 patch.object(train, "OUTPUT", root),
                 patch.object(train, "VOICES", root),
                 patch.object(train, "analyze", side_effect=analyze) as analysis,
+                patch.object(
+                    train.speak.speech_models, "resolve", return_value=("pdd4.gguf", [])
+                ),
                 patch.object(train.subprocess, "run", side_effect=encode) as encoder,
                 patch.object(train, "sample") as sample,
                 patch.object(train, "read_audio", return_value=np.zeros(48000)),
