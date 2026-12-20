@@ -107,7 +107,15 @@
 +    }
  }
  
-@@ -440,5 +506,25 @@
+@@ -417,3 +483,7 @@
+     const bool fast = r.decoder == kFastDecoder;
++    if (fast && r.retake)
++        throw RequestError("invalid_argument", "fast-24k does not support retakes", "retake_from");
++    if (fast && r.repair != PauseRepair::Off)
++        throw RequestError("invalid_argument", "fast-24k does not support pause repair", "repair_pauses");
+     const int reach = fast ? FastDecoder::reach : codec(r.decoder).reach();
+     const int hop = codec_hop_;
+@@ -440,5 +510,25 @@
          };
      }
 -    out.samples = codec.decode(x, nullptr, emit, r.cancelled);

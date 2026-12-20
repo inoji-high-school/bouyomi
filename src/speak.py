@@ -17,7 +17,7 @@ from pathlib import Path
 from time import perf_counter
 
 ROOT = Path(__file__).resolve().parents[1]
-SCRIPTS = ROOT / "build/irodori-cpu-0.2.0/skills/irodori-cpu/scripts"
+SCRIPTS = ROOT / "build/irodori-cpu-0.2.1/skills/irodori-cpu/scripts"
 sys.path[:0] = [str(ROOT / "src"), str(SCRIPTS)]
 import speech_models
 from pronunciation import Dictionary, default_dictionary

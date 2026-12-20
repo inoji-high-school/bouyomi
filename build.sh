@@ -2,7 +2,7 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 blas=$(bash patches/blas.sh)
-version=0.2.0
+version=0.2.1
 src="build/irodori-cpu-$version"
 release="build/release-$version"
 mkdir -p build bin
