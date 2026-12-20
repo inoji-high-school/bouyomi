@@ -96,7 +96,7 @@ cd bouyomi
 - [声の登録](training.md)では PDD 4 を再利用し、音源を選ぶために AST や WavLM などを取得します。
 - [BGM を分離する](training.md#bgm-がある音源を使う)ときに限り、初回に分離モデル（約67 MB）と ONNX Runtime を取得し、`models/` に保存します。
 - [比較用 WAV](usage.md#録音と比較して読み上げる場合) がある環境では照合用のパッケージと WavLM も準備します。標準の PDD は読み上げ中の部分照合を行いません。
-- `--decoder fast-24k` は初回に[約37 MB](https://github.com/nyosegawa/irodori-cpu/releases/tag/v0.2.1)を追加取得します。オフラインで使う場合は事前に `bin/irodori-cpu pull fast-24k` を実行します。
+- PDD の既定のデコーダー `fast-24k` は初回に[約37 MB](https://github.com/nyosegawa/irodori-cpu/releases/tag/v0.2.1)を追加取得します。オフラインで使う場合は事前に `bin/irodori-cpu pull fast-24k` を実行します。
 - PDD は波形を作るデコーダー w768 と w384 を内蔵し、変換用の一時ファイルは不要です。MF で `--decoder` を指定すると、未取得のデコーダーを別途ダウンロードして変換します。
 
 **オフラインで使う場合**は、ネットに接続しているうちに使いたい設定で一度読み上げます。

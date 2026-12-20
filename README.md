@@ -70,7 +70,7 @@ bouyomi は [irodori-cpu](https://github.com/nyosegawa/irodori-cpu) を使って
 
 標準の読み上げモデルは **約1.76 GB** です。辞書や Python 環境、声の登録に使うデータの容量は別に必要です。
 
-[Fast Decoder](docs/usage.md#fast-decoder-を試す) を試すには `bouyomi --fast --decoder fast-24k 'こんにちは。'` を使います。標準の balanced と turbo は従来のデコーダーを使います。
+標準の `--balanced` と `--turbo` は [Fast Decoder](docs/usage.md#fast-decoder-を試す) を使います。以前の balanced と同じデコーダーで読むには `bouyomi --balanced --decoder dena-768 'こんにちは。'` を使います。
 
 `--turbo` を初めて使うときは、追加のモデル（約1.76 GB）を自動でダウンロードし、そのまま読み上げます。追加のダウンロードを避けたいときは `bouyomi --turbo --pdd 4 'こんにちは。'` で標準のモデルを使えます。[使い方ごとのダウンロード量](docs/setup.md#使い方ごとのダウンロード量)
 
