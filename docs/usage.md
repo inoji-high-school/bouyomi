@@ -208,7 +208,7 @@ printf '%s\n' 'ちょっと、聞いてください。' '私、さっきまで�
 | --- | --- |
 | `seeds` | 分割後の区間ごとに乱数を1つ（0以上 2⁵³ 未満の整数）。`--seed` との併用は不可 |
 | `pauses` | 先頭、各区間の間、末尾の無音を秒で指定（各0〜10秒）。区間数より1つ多くする |
-| `instructions`（任意） | 区間ごとの[話し方の指示](https://github.com/nyosegawa/irodori-cpu/blob/v0.2.0/docs/options.md)。指示を入れる場合は `--steady` と併用不可 |
+| `instructions`（任意） | 区間ごとの[話し方の指示](https://github.com/nyosegawa/irodori-cpu/blob/v0.2.1/docs/options.md)。指示を入れる場合は `--steady` と併用不可 |
 | `speeds`（任意） | 区間ごとの倍率。`--speed` より優先 |
 
 任意の配列で `null` にした区間は個別指定を省きます。速さは `--speed` の値を使います。未指定なら `--phrasing` 単独で0.93倍、`--mode gentle` 併用時は1.0倍です。
@@ -265,7 +265,7 @@ TEXT
 
 一つながりの会話を改行で分けてください。区間の途中に自動で切れ目を追加する機能はありません。32ビット計算の PDD 4 専用です。
 
-直前の1区間だけを使い、コマンドを終了すると消えます。前後が合わせて60秒に近づくと、[前の言葉を繰り返す可能性](https://github.com/nyosegawa/irodori-cpu/blob/v0.2.0/docs/worker.md)があります。別の場面に移る場合はコマンドを分けます。
+直前の1区間だけを使い、コマンドを終了すると消えます。前後が合わせて60秒に近づくと、[前の言葉を繰り返す可能性](https://github.com/nyosegawa/irodori-cpu/blob/v0.2.1/docs/worker.md)があります。別の場面に移る場合はコマンドを分けます。
 
 ### 速く生成する
 
@@ -456,6 +456,22 @@ bouyomi --voice demo --pdd 2 'おはようございます。' --format wav
 この例では [PDD 2ステップ版](https://huggingface.co/dena-ai/Irodori-TTS-v5-Small-PDD-2step/tree/13233a00063cfd5fd7b8252fcc9a489771fba70e) を使い、w768 のまま合成の計算回数を減らします。`--pdd 2` を外すと4ステップに戻ります。
 
 MF は `--mf` で選びます。`--match`、`--focus`、`--steady`、`--retake` を指定した場合も MF を使います。これらは `--pdd` と併用できません。
+
+### Fast Decoder を試す
+
+`--decoder fast-24k` で [Aratako の Fast Decoder](https://huggingface.co/Aratako/Semantic-DACVAE-Japanese-32dim-Fast-Decoder) を選べます。`--fast` は PDD の計算を8ビットにする指定です。単独ではデコーダーは変わりません。
+
+```sh
+./bouyomi --fast --pdd 4 --decoder fast-24k 'こんにちは。' -o fast4.wav
+./bouyomi --fast --pdd 2 --decoder fast-24k 'こんにちは。' -o fast2.wav
+./bouyomi --mf --no-match --decoder fast-24k 'こんにちは。' -o fast-mf.wav
+```
+
+初回に[約37 MB の重み](https://github.com/nyosegawa/irodori-cpu/releases/tag/v0.2.1)を取得します。24 kHz で生成し、worker が 48 kHz に変換してから保存します。変換しても [12 kHz より高い音](https://github.com/nyosegawa/irodori-cpu/blob/v0.2.1/docs/options.md#音声を作る-decoder-を選ぶ)は戻りません。
+
+- `--turbo` と `--balanced` はデコーダーが固定です。従来の設定に戻すときは、上の例のモデル・精度・デコーダー指定を外して `--turbo` または `--balanced` を使います。
+- Fast Decoder は文全体をまとめて処理します。従来のデコーダーで一部を作り直す `--repair-pauses`、`--retake`、`--match` は使えません。MF では `--no-match` で声の比較を省きます。
+- ほかの `--decoder` 指定と同じくファイル出力用です。速度の比較は[Mac の測定結果](results.md)を参照してください。
 
 <details>
 <summary>MF でデコーダーとステップ数を変える</summary>

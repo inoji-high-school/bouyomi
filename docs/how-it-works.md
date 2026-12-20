@@ -9,7 +9,7 @@
 | 名前 | 役割 |
 | --- | --- |
 | [Irodori-TTS](https://huggingface.co/Aratako/Irodori-TTS-v5-Small) | 文章から音声を作るモデルです。 |
-| [irodori-cpu](https://github.com/nyosegawa/irodori-cpu/tree/v0.2.0) | モデルをパソコンの CPU で動かします。単体でも声の登録と読み上げができます。 |
+| [irodori-cpu](https://github.com/nyosegawa/irodori-cpu/tree/v0.2.1) | モデルをパソコンの CPU で動かします。単体でも声の登録と読み上げができます。 |
 | bouyomi | 音声から見本を選び、登録した声と辞書を使って読み上げます。合成した音の補正も行います。 |
 
 毎朝のお知らせなら、声を登録し、人名の読みを辞書に入れておくと、次からはその日の原稿を渡すだけです。

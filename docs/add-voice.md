@@ -4,7 +4,7 @@
 
 録音をまとめて渡すなら[自動作成](training.md)へ進みます。ここでは、聴き比べて選んだ発話だけで新しい声 `demo` を作ります。登録済みの声はそのまま残ります。
 
-[通常のセットアップ](setup.md#普段の読み上げ用セットアップ)で、選んだ録音を [Irodori-CPU の `voice`](https://github.com/nyosegawa/irodori-cpu/blob/v0.2.0/docs/options.md) に渡せます。合成モデルの重みは変わりません。
+[通常のセットアップ](setup.md#普段の読み上げ用セットアップ)で、選んだ録音を [Irodori-CPU の `voice`](https://github.com/nyosegawa/irodori-cpu/blob/v0.2.1/docs/options.md) に渡せます。合成モデルの重みは変わりません。
 
 ## 声ごとにファイルを分ける
 

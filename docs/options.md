@@ -103,7 +103,7 @@ bouyomi -f examples/coffee.txt -o coffee.wav
 | 指定 | 使い方 |
 | --- | --- |
 | `--pdd 2`、`--pdd 4` | 音の特徴を作るステップ数を選ぶ。`--turbo --pdd 4` なら w384 のまま4ステップにできる |
-| `--decoder dena-768`、`--decoder dena-384` | 波形に戻す部分を選ぶ。turbo は w384 固定 |
+| `--decoder dena-768`、`--decoder dena-384`、[`--decoder fast-24k`](usage.md#fast-decoder-を試す) | 波形に戻す部分を選ぶ。turbo は w384、balanced は w768 固定 |
 | `--mf`、`--mf-steps 4` | 部分読み直しに対応する MF を選ぶ。通常は6ステップ。[読み方](usage.md#標準ボイスで読み上げる)に応じて `--mf-steps 4` または `--mf-steps 6` を `--mf` に追加 |
 | `--match`、`--no-match` | MF で[録音との照合](usage.md#録音と比較して読み上げる場合)を必須にするか、省く |
 | `--focus focus.json` | `--match` で比べる区間を絞る |
