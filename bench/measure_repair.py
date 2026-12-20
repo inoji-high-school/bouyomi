@@ -1,5 +1,6 @@
 """Compare balanced decoders and save a controlled rebound in a real pause."""
 
+import argparse
 import subprocess
 import sys
 import wave
@@ -16,13 +17,13 @@ sys.path.insert(0, str(ROOT / "src"))
 
 from pause_repair import repair_pauses
 from speak import RATE, float_samples, worker
-from voices import Voice
+from voices import MODEL_VOICE, add_voice_option
 
 TEXT = "こんにちは。今日は、どんな一日でしたか。"
 SEED = 75275
 
 
-def compare(folder):
+def compare(folder, voice):
     timings = {"fast-24k": [], "dena-768": []}
     reference = {}
     for run in range(7):
@@ -31,6 +32,7 @@ def compare(folder):
             cmd = [
                 ROOT / "bouyomi",
                 "--balanced",
+                *(["--voice", voice.name] if voice.name != MODEL_VOICE else []),
                 "--decoder",
                 decoder,
                 "--speed",
@@ -71,20 +73,27 @@ def compare(folder):
         )
 
 
-def controlled_burst(folder):
-    voice = Voice("none")
+def controlled_burst(folder, voice):
     with closing(worker(voice, pdd=4, fast=True, threads=8, pack_int8=True)) as engine:
         pcm, error = engine.speak(
-            TEXT, voice.name, seed=SEED, speed=0.95, instructions=voice.instructions
+            voice.prefix + TEXT,
+            voice.name,
+            seed=SEED,
+            speed=0.95,
+            instructions=voice.instructions,
         )
         assert not error and engine.rate == RATE
     clean = float_samples(pcm)
     np.testing.assert_array_equal(repair_pauses(clean.copy()), clean)
-    start = 160 * 240
-    quiet = clean[start - 8 * 240 : start + 24 * 240]
-    assert len(quiet) == 32 * 240 and abs(quiet).max() < 0.003, (
-        "Expected a quiet pause at 800 ms"
-    )
+    # Keep the original 800 ms test position when the voice is quiet there.
+    positions = range(8 * 240, len(clean) - 24 * 240 + 1, 8 * 240)
+    for start in sorted(positions, key=lambda pos: abs(pos - 160 * 240)):
+        quiet = clean[start - 8 * 240 : start + 24 * 240]
+        if abs(quiet).max() < 0.003:
+            break
+    else:
+        raise ValueError("No quiet interval for the test burst")
+    print("burst start", start * 1000 / RATE, "ms")
     before = clean.copy()
     before[start : start + 720] += 0.02 * np.sin(
         2 * np.pi * 1000 * np.arange(720) / RATE
@@ -109,7 +118,12 @@ def controlled_burst(folder):
 
 
 if __name__ == "__main__":
-    output = Path(sys.argv[1]).resolve()
+    parser = argparse.ArgumentParser()
+    parser.add_argument("output", type=Path)
+    add_voice_option(parser)
+    args = parser.parse_args()
+    print("voice", args.voice.name, flush=True)
+    output = args.output.resolve()
     output.mkdir(parents=True)
-    compare(output)
-    controlled_burst(output)
+    compare(output, args.voice)
+    controlled_burst(output, args.voice)
