@@ -38,7 +38,8 @@ bouyomi --turbo --speed 0.85 'すぐに作って、ゆっくり読みます。'
 モデルや演技を指定すると、その設定を優先します。たとえば `--pdd 4` を単独で付けると、同じ4ステップでも32ビット計算に変わります。
 
 - `--balanced` と `--full` は同時に指定できません。4種類のうち一つを選んでください。
-- `--balanced` を明示すると、`--pdd`、`--decoder`、`--mode bright`、`--continue-lines`、ストリーム出力などと併用できません。
+- `--balanced` では `--decoder fast-24k`（既定）と `--decoder dena-768`（従来版）を選べます。
+- `--balanced` は `--decoder dena-384`、`--pdd`、`--mode bright`、`--continue-lines`、ストリーム出力などと併用できません。
 - `--mf`、`--style`、`--scope`、`--instructions`、`--phrasing`、`--mode bright`、`--check-reading`、間の自動調整の明示指定などでは、暗黙の balanced は適用されません。`--profile` に `--style`、`--scope`、`--instructions` を重ねる場合は balanced を維持します。
 
 </details>
