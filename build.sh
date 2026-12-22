@@ -29,6 +29,13 @@ patch -d "$src" -p1 -F0 < patches/text-tiles.patch
 patch -d "$src" -p1 -F0 < patches/dit-workspace.patch
 patch -d "$src" -p1 -F0 < patches/file-gain.patch
 patch -d "$src" -p1 -F0 < patches/model-download.patch
+if [[ -f "$release/CMakeCache.txt" ]]; then
+    cache_dir=$(sed -n 's/^CMAKE_CACHEFILE_DIR:INTERNAL=//p' "$release/CMakeCache.txt" | head -n 1)
+    if [[ "$cache_dir" != "$PWD/$release" ]]; then
+        echo "CMake キャッシュの場所が現在のフォルダと違うため、$release を作り直します（記録: ${cache_dir:-不明}）" >&2
+        rm -rf "$release"
+    fi
+fi
 cmake=(uv tool run --from cmake==4.5.1 cmake)
 "${cmake[@]}" -S "$src" -B "$release" -DCMAKE_BUILD_TYPE=Release -DIRODORI_USE_BLAS="$blas"
 "${cmake[@]}" --build "$release" -j "${CMAKE_BUILD_PARALLEL_LEVEL:-6}" --target kernels-check irodori-cpu
