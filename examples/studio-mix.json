@@ -1,0 +1,7 @@
+{
+  "lines": [
+    {"id": "start", "text": "こんばんは。今日もお疲れさまでした。", "fade_in_ms": 10},
+    {"id": "story", "text": "あのね、昨日ちょっと面白いことがあったんですよ。", "continue_from": "start", "crossfade_ms": 20, "gain_db": -1},
+    {"id": "end", "text": "それじゃあ、また明日ね。", "continue_from": "start", "gap_ms": 350, "fade_out_ms": 60}
+  ]
+}

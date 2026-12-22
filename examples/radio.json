@@ -1,0 +1,14 @@
+{
+  "defaults": {
+    "model": "irodori-tts-v5-pdd4",
+    "voice": "none",
+    "instructions": "ラジオで一人の聞き手に話しかけるように、落ち着いた地声で。",
+    "speed": 0.95,
+    "max_retries": 3
+  },
+  "lines": [
+    {"id": "hello", "text": "[warm, conversational]こんばんは。今日もお疲れさまでした。", "seed": 75275},
+    {"id": "story", "text": "[conversational]あのね、昨日ちょっと面白いことがあったんですよ。", "seed": 75276, "continue_from": "hello"},
+    {"id": "bye", "text": "<soft>[gentle]それじゃあ、また明日ね。</soft>", "seed": 75277, "continue_from": "hello"}
+  ]
+}

@@ -39,7 +39,7 @@ bouyomi --turbo --speed 0.85 'すぐに作って、ゆっくり読みます。'
 
 - `--balanced` と `--full` は同時に指定できません。4種類のうち一つを選んでください。
 - `--balanced` を明示すると、`--pdd`、`--decoder`、`--mode bright`、`--continue-lines`、ストリーム出力などと併用できません。
-- `--mf`、`--style`、`--phrasing`、`--mode bright`、`--check-reading`、間の自動調整の明示指定などでは、暗黙の balanced は適用されません。
+- `--mf`、`--style`、`--scope`、`--instructions`、`--phrasing`、`--mode bright`、`--check-reading`、間の自動調整の明示指定などでは、暗黙の balanced は適用されません。`--profile` に `--style`、`--scope`、`--instructions` を重ねる場合は balanced を維持します。
 
 </details>
 
@@ -81,10 +81,23 @@ bouyomi -f examples/coffee.txt -o coffee.wav
 | `--check-reading` | [Whisper の準備](development.md#読み間違いを調べる)後、生成音声を文字に戻して比べ、不一致の区間を一度読み直す |
 | `--speed 1.05` | 数字が大きいほど速く話す |
 | `--mode` | 弾む `bright`、戸惑う `animated`、落ち着いた `calm`、ゆったりした `gentle`。登録した声で gentle を使うには [声ごとの設定](usage.md#ゆったりした会話を読む)が必要 |
+| `--studio-dir DIR` | [候補と編集用のタイムライン](radio.md)を新規保存 |
+| `--studio-master` | `--studio-dir` に採用音声を結合した master.wav と再生位置を保存。Node.js 24 以上が必要 |
+| `--candidates N` | 通常のファイル合成で区間ごとに1〜8候補を比較 |
+| `--profile` | [独自プロファイル](radio.md) または  [standard・radio・expressive・soft・asmr](usage.md#既定の話し方を選ぶ)。速度の既定は0.95倍。`--mode`、`--steady`、`--auto-pauses` と併用不可 |
+| `--rf` | Irodori v5 RF でファイルに合成。PDD・MF・balanced・高速化・常駐・ストリームと併用不可 |
+| `--voice-caption '落ち着いた低めの声'` | PDD または RF で声質を指定。登録済みの既定の声を使わない。`--voice` と併用不可 |
+| `--cfg-scale-tag`、`--cfg-scale-speaker`、`--cfg-scale-instructions`、`--cfg-scale-text`、`--cfg-scale-voice-caption` | RF でタグ、登録した声、演技指示、文章、声質の説明に対する誘導の強さを指定 |
+| `--cfg-min-t`、`--cfg-max-t`、`--cfg-min-t-tag`、`--cfg-min-t-instructions`、`--cfg-min-t-voice-caption` | RF の誘導を適用する時間範囲。モデル内部の時刻で0〜1。再生位置の秒数とは別 |
+| `--cfg-guidance-mode` | RF の誘導の計算方法。`independent` または `alternating` |
+| `--speaker-kv-scale`、`--speaker-kv-min-t`、`--speaker-kv-max-layers` | RF で登録した声の情報にかける倍率、開始時刻、適用する層数の上限 |
+| `--audit-takes` | 保存前に各区間の音を検査。ストリーム、turbo、録音との比較、部分読み直し、steady、polish、smooth と併用不可 |
+| `--scope whisper` | 分割後の各区間を範囲タグで囲む。複数指定可。[タグと使用例](usage.md#声の表情を変える) |
+| `--instructions '低めの地声で話す。'` | 全区間の話し方を指定。`--steady`、`--mode gentle`、`--mode bright` と併用不可 |
 | `--style 'cheerful, gentle'` | 英語のタグで話し方を指定。`--mode` とどちらか一つ |
 | `--seed 75275` | 音の変化を決める乱数の出発点を固定して比べる |
 | `--phrasing reading.json` | [区間ごとに間や速さを指定](usage.md#区間ごとに話し方と速さを変える)。`--seed` と併用不可 |
-| `--continue-lines` | [前の区間の読みと音声を引き継ぐ](usage.md#前の台詞を引き継ぐ)。32ビットの PDD 4 専用 |
+| `--continue-lines` | [前の区間の読みと音声を引き継ぐ](usage.md#前の台詞を引き継ぐ)。32ビットの PDD 4 または RF |
 
 ## 間や雑音を整える
 

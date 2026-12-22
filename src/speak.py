@@ -20,9 +20,21 @@ ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT / "build/irodori-cpu-0.2.0/skills/irodori-cpu/scripts"
 sys.path[:0] = [str(ROOT / "src"), str(SCRIPTS)]
 import speech_models
+from delivery import (
+    SCOPES,
+    Profile,
+    add_guidance_options,
+    audit_take,
+    default_profile,
+    guidance_options,
+    resolve_profile,
+    select_take,
+    valid_style,
+    validate_scopes,
+)
 from pronunciation import Dictionary, default_dictionary
 from reading_check import check_reading, load_transcriber
-from voices import MODEL_VOICE, add_voice_option, voice_names
+from voices import MODEL_VOICE, Voice, add_voice_option, voice_names
 
 PROGRAM = "bouyomi"
 BINARY = ROOT / "bin/irodori-cpu"
@@ -78,6 +90,8 @@ class Phrasing:
     pauses: list[int]  # Samples before each line and after the final line.
     instructions: list[str | None] | None = None
     speeds: list[float | None] | None = None
+    styles: list[str | None] | None = None
+    scopes: list[list[str] | None] | None = None
 
     def as_json(self):
         result = {
@@ -88,6 +102,10 @@ class Phrasing:
             result["instructions"] = self.instructions
         if self.speeds is not None:
             result["speeds"] = self.speeds
+        if self.styles is not None:
+            result["styles"] = self.styles
+        if self.scopes is not None:
+            result["scopes"] = self.scopes
         return result
 
 
@@ -110,10 +128,10 @@ def phrasing(path, seed, count):
 
 def read_phrasing(path, count):
     data = json.loads(path.expanduser().read_text(encoding="utf-8"))
-    optional = {"instructions", "speeds"}
+    optional = {"instructions", "speeds", "styles", "scopes"}
     if not isinstance(data, dict) or data.keys() - optional != {"seeds", "pauses"}:
         raise ValueError(
-            "読み方のJSONには seeds、pauses と任意の instructions、speeds だけを指定してください。"
+            "読み方のJSONには seeds、pauses と任意の instructions、speeds、styles、scopes だけを指定してください。"
         )
     seeds, pauses = data["seeds"], data["pauses"]
     if (
@@ -154,7 +172,27 @@ def read_phrasing(path, count):
         raise ValueError(
             f"speeds に {count} 区間分の正の速さか null を指定してください。"
         )
-    return Phrasing(seeds, [round(t * RATE) for t in pauses], instructions, speeds)
+    styles = data.get("styles")
+    if "styles" in data and (
+        not isinstance(styles, list)
+        or len(styles) != count
+        or any(v is not None and not valid_style(v) for v in styles)
+    ):
+        raise ValueError(
+            f"styles に {count} 区間分の角括弧なしのタグか null を指定してください。"
+        )
+    scopes = data.get("scopes")
+    if "scopes" in data:
+        if not isinstance(scopes, list) or len(scopes) != count:
+            raise ValueError(
+                f"scopes に {count} 区間分の範囲タグの配列か null を指定してください。"
+            )
+        for names in scopes:
+            if names is not None:
+                validate_scopes(names)
+    return Phrasing(
+        seeds, [round(t * RATE) for t in pauses], instructions, speeds, styles, scopes
+    )
 
 
 def is_call(line):
@@ -173,6 +211,11 @@ def bright_plan(voice, lines, plan):
 
 def add_pdd_option(parser):
     models = parser.add_mutually_exclusive_group()
+    models.add_argument(
+        "--rf",
+        action="store_true",
+        help="Irodori v5 RFで表情・話者・演技指示の強さを調整",
+    )
     models.add_argument(
         "--mf", action="store_true", help="MeanFlow を使用（部分読み直し用）"
     )
@@ -195,6 +238,7 @@ def worker(
     resident=False,
     pack_int8=False,
     parallel=1,
+    rf=False,
 ):
     from irodori_worker import Worker
 
@@ -214,14 +258,17 @@ def worker(
             available = os.process_cpu_count()
             if available is not None and available <= 4:
                 threads = min(2, available)
-    model, decoder_args = speech_models.resolve(ROOT, pdd, decoder)
+    if rf:
+        model, decoder_args = speech_models.pull(ROOT, "rf"), []
+    else:
+        model, decoder_args = speech_models.resolve(ROOT, pdd, decoder)
     command = [
         str(BINARY),
         "worker",
         model,
         *decoder_args,
         *registrations,
-        *(["--steps", "4"] if pdd is None else []),
+        *(["--steps", "4"] if pdd is None and not rf else []),
         "--precision",
         "int8" if fast else "f32",
         "--threads",
@@ -238,20 +285,25 @@ def worker(
     return Worker(command, pack_int8=turbo or pack_int8)
 
 
-def speech_request(line, *, voice, seed, speed, steady, style=None, **options):
+def speech_request(
+    line, *, voice, seed, speed, steady, style=None, scopes=(), **options
+):
+    text = (voice.prefix if style is None else style) + line
+    for name in reversed(scopes):
+        text = f"<{name}>{text}</{name}>"
     return (
-        (voice.prefix if style is None else style) + line,
+        text,
         voice.name,
         dict(speed=speed, seed=seed, **(STEADY if steady else {}), **options),
     )
 
 
-def synthesize_pcm(engine, line, i, **options):
+def synthesize_pcm(engine, line, i, *, audit=False, **options):
     text, name, request = speech_request(line, **options)
     pcm, error = engine.speak(text, name, **request)
     if error:
         raise ValueError(f"{i + 1}区間目で合成できません。{error['message']}")
-    if "on_chunk" not in options and (not pcm or not any(pcm)):
+    if not audit and "on_chunk" not in options and (not pcm or not any(pcm)):
         raise RuntimeError("音声が空です。")
     return pcm
 
@@ -431,6 +483,8 @@ def render(
     voice,
     steady=False,
     style=None,
+    scopes=(),
+    voice_caption=None,
     bright=False,
     smooth=False,
     retake=False,
@@ -448,6 +502,9 @@ def render(
     decoder=None,
     pdd=_PRESET_PDD,
     mf_steps=None,
+    guidance=None,
+    audit_takes=False,
+    direction=None,
     startup_pool=None,
     fast=False,
     threads=None,
@@ -459,6 +516,7 @@ def render(
 ):
     if pdd is _PRESET_PDD:
         pdd = 2 if turbo else DEFAULT_PDD
+    meanflow = pdd is None and guidance is None
     pending = (
         startup_pool.submit(_prepare_reading) if startup_pool is not None else None
     )
@@ -477,10 +535,11 @@ def render(
                         resident=resident,
                         pack_int8=fast and repair_pauses,
                         parallel=parallel,
+                        rf=guidance is not None,
                     )
                 )
             )
-        if pending is not None and pdd is None:
+        if pending is not None and meanflow:
             pending.result()
 
         if pronounce is None:
@@ -496,7 +555,22 @@ def render(
                 "speed": speed if line_speed is None else line_speed,
                 "steady": steady,
                 "style": style,
+                "scopes": scopes,
             }
+            if audit_takes:
+                options["audit"] = True
+            if voice_caption is not None:
+                options["voice_caption"] = voice_caption
+            if guidance:
+                options.update(guidance)
+            if plan.styles is not None and plan.styles[i] is not None:
+                options["style"] = f"[{plan.styles[i].strip()}] "
+            if plan.scopes is not None and plan.scopes[i] is not None:
+                options["scopes"] = plan.scopes[i]
+            if direction and direction.events[i]:
+                options["style"] = (
+                    options["style"] or ""
+                ) + f"[{direction.events[i]}] "
             if repair_pauses:
                 options["repair_pauses"] = "trim" if len(lines) > 1 else "keep"
             if plan.instructions is not None and plan.instructions[i] is not None:
@@ -555,12 +629,16 @@ def render(
             synthesize = partial(synthesize_line, engine, spoken, i, **line_options(i))
             if previous is not None:
                 synthesize = partial(synthesize, previous=previous)
-            if pdd is None and (mf_steps is not None or check_articulation):
+            if meanflow and (mf_steps is not None or check_articulation):
                 synthesize = partial(synthesize, steps=mf_steps or STANDARD_STEPS)
             x = synthesize() if batch is None else float_samples(next(batch))
-            if i == 0 and pending is not None and pdd is not None:
+            if i == 0 and pending is not None and not meanflow:
                 pending.result()
             seed = plan.seeds[i]
+            if direction:
+                x, seed, synthesize = direction.choose(
+                    i, spoken, x, seed, synthesize, line_options(i)["speed"]
+                )
             if bright and voice.high_hz is not None:
                 from reread import lower_high_take
 
@@ -577,7 +655,7 @@ def render(
 
                 detailed = synthesize
                 chosen, report = x, None
-                if pdd is None:
+                if meanflow:
                     detailed = partial(synthesize, steps=RETRY_STEPS)
                     chosen, report = restore_articulation(x, detailed)
                 if report:
@@ -615,6 +693,9 @@ def render(
                 y, reports = refine(y, synthesize, speaker.score, windows)
                 for message in reports:
                     print(f"{i + 1}区間目  {message}", file=sys.stderr)
+            if audit_takes:
+                y, seed = select_take(y, seed, synthesize, i, RATE)
+                x = y
             if transcribe is not None:
 
                 def retry_reading(new_seed, generate=synthesize, matcher=speaker):
@@ -624,7 +705,7 @@ def render(
                         audio, _ = refine(audio, take, matcher.score)
                     return audio
 
-                y, seed = check_reading(
+                candidate, candidate_seed = check_reading(
                     line,
                     spoken,
                     y,
@@ -632,9 +713,11 @@ def render(
                     retry_reading,
                     transcribe,
                     voice.output / "reading-errors.jsonl",
+                    audit=partial(audit_take, rate=RATE) if audit_takes else None,
                 )
-                if seed != plan.seeds[i]:
-                    x = y
+                if candidate_seed != seed:
+                    x = y = candidate
+                    seed = candidate_seed
             if continue_lines and i + 1 < len(lines):
                 # Keep the selected take before trimming, fades and output gain.
                 previous = (
@@ -652,15 +735,22 @@ def render(
                 ramp = np.linspace(0, 1, 240)
                 y[:240] *= ramp
                 y[-240:] *= ramp[::-1]
+            if direction:
+                y = direction.compact(i, y)
             if radio_pauses is not None:
                 from filler_pauses import adjust
 
                 y = adjust(y, spoken, radio_pauses)
-            gap = np.zeros(plan.pauses[i], dtype="float32")
+            padding = plan.pauses[i]
+            if direction:
+                padding = direction.padding(i, y * OUTPUT_GAIN, padding)
+            gap = np.zeros(padding, dtype="float32")
             if drafts is not None:
                 drafts.extend((gap, y))
             if clips is not None:
                 clips.append(y)
+            if direction:
+                direction.save(i, y * OUTPUT_GAIN, len(gap))
             out.write(gap)
             out.write(y * OUTPUT_GAIN)
             print(
@@ -672,6 +762,8 @@ def render(
             out.write(tail)
             if drafts is not None:
                 drafts.append(tail)
+        if direction:
+            direction.finish()
         return out.tell() / RATE
 
 
@@ -682,7 +774,7 @@ def finish_single_voice(path, *, endings=False):
     correct_flutter_file(path, endings=endings)
 
 
-def sentence_input(source, *, first_only=False):
+def sentence_input(source, *, first_only=False, stops="。"):
     """Commit at an unquoted Japanese full stop, without waiting for a newline."""
     closing_marks = dict(zip("「『（(【“〈《[", "」』）)】”〉》]", strict=True))
     stack = []
@@ -709,7 +801,7 @@ def sentence_input(source, *, first_only=False):
         elif char in closing_marks:
             stack.append(closing_marks[char])
         buffer.append(char)
-        if char == "。" and not stack:
+        if char in stops and not stack:
             yield start, "".join(buffer)
             if first_only:
                 yield from line_input(source, offset + 1)
@@ -773,6 +865,10 @@ def stream_audio(
     sentences=False,
     first_only=False,
     chunks=False,
+    style=None,
+    scopes=(),
+    voice_caption=None,
+    instructions=None,
 ):
     """Emit audio, reporting PCM boundaries only after a successful flush."""
     import wave
@@ -801,7 +897,9 @@ def stream_audio(
                 raise ValueError("原稿にヌル文字が含まれています。")
             if not 0 <= seed + i < 2**53:
                 raise ValueError("乱数の範囲を確認してください。")
-            prompt = voice.long_instructions if len(line) >= 50 else voice.instructions
+            prompt = instructions or (
+                voice.long_instructions if len(line) >= 50 else voice.instructions
+            )
             audible = False
             if directory is None:
                 pcm = synthesize_pcm(
@@ -813,6 +911,13 @@ def stream_audio(
                     seed=seed + i,
                     steady=False,
                     instructions=prompt,
+                    style=style,
+                    scopes=scopes,
+                    **(
+                        {"voice_caption": voice_caption}
+                        if voice_caption is not None
+                        else {}
+                    ),
                     **({"on_chunk": send} if chunks else {}),
                 )
             else:
@@ -834,6 +939,9 @@ def stream_audio(
                         path,
                         voice=voice,
                         shared_engine=engine,
+                        voice_caption=voice_caption,
+                        style=style,
+                        scopes=scopes,
                         startup_pool=pool,
                         check_articulation=True,
                         auto_pauses=auto_pauses,
@@ -857,8 +965,45 @@ def stream_audio(
                 print("bouyomi.segment", json.dumps(event), file=progress, flush=True)
 
 
+def directed_lines(text, *, v4=False):
+    from io import StringIO
+
+    lines = []
+    for paragraph in text.splitlines():
+        pending_text = ""
+        if "<" in paragraph or "[" in paragraph:
+            lines.extend(split_text(paragraph))
+            continue
+        for offset, chunk in sentence_input(StringIO(paragraph), stops="。？！?!"):
+            pending_text += chunk
+            # v4 can repeat a short greeting when it is synthesized alone.
+            if (
+                v4
+                and len(pending_text) < 9
+                and chunk.endswith("。")
+                and paragraph[offset + len(chunk) :].strip()
+            ):
+                pending_text = pending_text[:-1] + "、"
+                continue
+            if v4 or len(pending_text) >= 9:
+                lines.extend(split_text(pending_text))
+                pending_text = ""
+        lines.extend(split_text(pending_text))
+    return lines
+
+
 def main():
     start = perf_counter()
+    if sys.argv[1:2] == ["analyze-radio"] and len(sys.argv) > 2:
+        from radio import analyze
+
+        analyze(sys.argv[2:])
+        return
+    if sys.argv[1:2] == ["studio"] and len(sys.argv) > 2:
+        from studio import run
+
+        run(sys.argv[2:])
+        return
     if (
         sys.argv[1:2] == ["resident"]
         and len(sys.argv) == 3
@@ -871,11 +1016,39 @@ def main():
     parser = argparse.ArgumentParser(
         prog=PROGRAM,
         epilog="初回は ./setup.sh、更新は bouyomi update、環境の再設定は bouyomi setup。コマンド名を読むには bouyomi -- update のように指定します。",
-        description="文章を読み上げ、MP3 または WAV に保存します。通常のファイル出力は --balanced が既定です。詳しくは docs/options.md を参照してください。",
+        description="文章を読み上げ、MP3 または WAV に保存します。通常のファイル出力は --balanced が既定です。詳細は docs/options.md、制作ツールは bouyomi studio --help を参照してください。",
     )
     src = parser.add_mutually_exclusive_group(required=True)
-    add_voice_option(parser)
+    identity = parser.add_mutually_exclusive_group()
+    add_voice_option(identity)
+    identity.add_argument(
+        "--voice-caption", help="登録した声を使わず言葉で声質を指定（v5 RF・PDD）"
+    )
     add_pdd_option(parser)
+    parser.add_argument(
+        "--profile",
+        metavar="NAME",
+        help="話し方を選択。standard で設定ファイルの指定を解除",
+    )
+    parser.add_argument(
+        "--studio-dir",
+        type=Path,
+        help="全候補、採用理由、Studio用のタイムラインを新しいフォルダに保存",
+    )
+    parser.add_argument(
+        "--studio-master",
+        action="store_true",
+        help="--studio-dir に Studio で結合した master.wav と再生位置も保存（Node.js が必要）",
+    )
+    parser.add_argument(
+        "--candidates", type=int, choices=range(1, 9), help="区間ごとに比較する候補の数"
+    )
+    add_guidance_options(parser)
+    parser.add_argument(
+        "--audit-takes",
+        action="store_true",
+        help="無音・音割れ・語尾の途切れを調べ、検査で最大2回再合成",
+    )
     parser.add_argument(
         "--balanced",
         action="store_true",
@@ -931,7 +1104,7 @@ def main():
     parser.add_argument(
         "--continue-lines",
         action="store_true",
-        help="直前の区間の音声と読みを引き継ぐ（PDD 4専用、時間とメモリが増えます）",
+        help="直前の区間の音声と読みを引き継ぐ（PDD 4・RF用、時間とメモリが増えます）",
     )
     parser.add_argument(
         "--mf-steps",
@@ -1014,6 +1187,16 @@ def main():
         type=float,
         help="合成時の速さ。標準は0.95倍、gentle は1.0倍、ほかの読み方は0.93倍",
     )
+    parser.add_argument(
+        "--scope",
+        action="append",
+        choices=SCOPES,
+        default=[],
+        help="区間全体にかける範囲タグ。複数指定すると先頭から外側に重ねます。",
+    )
+    parser.add_argument(
+        "--instructions", help="全区間に使う話し方の指示。例「落ち着いた地声で話す。」"
+    )
     delivery = parser.add_mutually_exclusive_group()
     delivery.add_argument(
         "--style", help="標準の話し方を置き換える英語タグ。例 'cheerful, gentle'"
@@ -1060,8 +1243,198 @@ def main():
         action="store_true",
         help="区間ごとの出力位置と乱数を標準エラーに通知",
     )
+    parser.set_defaults(voice=None)
     args = parser.parse_args()
+    explicit_voice = args.voice is not None
+    if args.voice_caption is not None:
+        if (
+            not args.voice_caption.strip()
+            or args.mf
+            or args.steady
+            or args.match
+            or args.retake
+            or args.focus
+            or args.polish
+            or args.score
+            or args.list_voices
+            or args.print_reading
+        ):
+            parser.error(
+                "--voice-caption は RF または PDD の合成時に声質を指定してください。"
+            )
+        args.voice = Voice(MODEL_VOICE, gentle_instructions="ゆっくり、やさしく話す。")
+    if args.profile is None and not (
+        args.mode
+        or args.steady
+        or args.auto_pauses
+        or args.score
+        or args.list_voices
+        or args.print_reading
+        or args.style is not None
+        or args.scope
+        or args.instructions is not None
+        or args.phrasing
+    ):
+        args.profile = default_profile(ROOT)
+    if args.profile == "standard":
+        args.profile = None
+    explicit_prompt = args.style is not None or args.instructions is not None
+    try:
+        profile = (
+            resolve_profile(ROOT, args.profile) if args.profile else Profile("", "")
+        )
+        if not explicit_voice and not args.voice_caption:
+            from voices import default_voice, load_voice
+
+            chosen = (
+                Voice(MODEL_VOICE)
+                if profile.model in ("v4", "drama")
+                else profile.voice or default_voice()
+            )
+            args.voice = chosen
+            if isinstance(chosen, str):
+                args.voice = load_voice(chosen)
+                args.voice.check_file()
+        if profile.voice and args.voice.name != profile.voice:
+            profile = replace(profile, references=None)
+        validate_scopes(args.scope)
+    except ValueError as exc:
+        parser.error(str(exc))
+    if args.instructions is not None:
+        if not args.instructions.strip():
+            parser.error("--instructions に話し方を指定してください。")
+        if args.steady or args.mode in ("gentle", "bright"):
+            parser.error(
+                "--instructions は --steady、--mode gentle、bright と併用できません。"
+            )
+    directed = bool(args.scope or args.instructions or args.style is not None)
     args.stream = args.stream or args.stream_sentences or args.stream_first
+    if (
+        profile.model == "auto"
+        and profile.measurements
+        and not (
+            args.pdd
+            or args.turbo
+            or args.fast
+            or args.mf
+            or args.balanced
+            or args.full
+            or args.stream
+        )
+    ):
+        from delivery import RF_SCALES, RF_TIMES
+
+        if any(
+            getattr(args, k) is not None
+            for k in (
+                *RF_SCALES,
+                *RF_TIMES,
+                "cfg_guidance_mode",
+                "speaker_kv_scale",
+                "speaker_kv_max_layers",
+            )
+        ):
+            args.rf = True
+    if args.candidates:
+        profile = replace(profile, candidates=args.candidates)
+    studio_engine = None
+    explicit_engine = (
+        args.fast
+        or args.turbo
+        or args.balanced
+        or args.full
+        or args.pdd
+        or args.rf
+        or args.mf
+        or args.decoder
+        or args.match
+        or args.retake
+        or args.focus
+        or args.continue_lines
+        or args.polish
+        or args.smooth
+    )
+    if explicit_engine and profile.model in ("v4", "drama"):
+        parser.error(
+            "v4 と Drama のプロファイルは他のエンジンの指定や専用オプションと併用できません。"
+        )
+    if not explicit_engine:
+        if profile.model in ("v4", "drama"):
+            from studio_engine import StudioEngine
+
+            if (
+                args.stream
+                or args.voice_caption
+                or args.resident
+                or args.repair_pauses
+                or args.threads
+                or args.mf_steps
+                or args.voice.name != MODEL_VOICE
+            ):
+                parser.error(
+                    "Studio 用のモデルではファイル合成と専用の voice_file を使ってください。"
+                )
+            if profile.model == "drama" and args.speed is not None:
+                parser.error("Drama は --speed 非対応です。")
+            studio_engine = StudioEngine(profile)
+            args.full = True
+        elif profile.model != "auto":
+            setattr(args, profile.model, True)
+        elif profile.measurements and args.stream:
+            args.turbo = True
+    if args.studio_master and not args.studio_dir:
+        parser.error("--studio-master は --studio-dir と一緒に指定してください。")
+    if (args.studio_dir or args.candidates) and (
+        args.stream
+        or args.turbo
+        or args.print_reading
+        or args.list_voices
+        or args.score
+    ):
+        parser.error("--studio-dir と --candidates は通常のファイル合成専用です。")
+    if args.profile and args.mode:
+        parser.error("--profile と --mode はどちらか一つを指定してください。")
+    if (
+        args.profile or args.audit_takes or args.rf or args.scope or args.instructions
+    ) and (args.score or args.print_reading or args.list_voices):
+        parser.error("プロファイル・音声検査・RF は合成専用です。")
+    if args.profile and (args.steady or args.auto_pauses):
+        parser.error("--profile と --steady、--auto-pauses は演技指示が競合します。")
+    if args.audit_takes and (
+        args.stream
+        or args.turbo
+        or args.match
+        or args.focus
+        or args.retake
+        or args.steady
+        or args.polish
+        or args.smooth
+    ):
+        parser.error("--audit-takes は通常のファイル合成で指定してください。")
+    if args.rf and (
+        args.balanced
+        or args.full
+        or args.fast
+        or args.turbo
+        or args.resident
+        or args.stream
+        or args.decoder
+        or args.repair_pauses
+        or args.match
+        or args.focus
+        or args.steady
+        or args.retake
+        or args.polish
+    ):
+        parser.error("--rf は専用のモデルとデコーダーでファイルに合成します。")
+    try:
+        guidance = guidance_options(args)
+    except ValueError as exc:
+        parser.error(str(exc))
+    if args.voice.name == MODEL_VOICE and any(
+        key.startswith("speaker_kv_") or key == "cfg_scale_speaker" for key in guidance
+    ):
+        parser.error("話者の誘導には登録した声が必要です。")
     if args.stream_chunks and not (args.turbo and args.stream):
         parser.error(
             "--stream-chunks には --turbo と --stream、--stream-first、--stream-sentences のいずれかが必要です。"
@@ -1080,6 +1453,7 @@ def main():
             args.fast
             or args.turbo
             or args.mf
+            or args.rf
             or args.pdd is not None
             or args.decoder
             or args.stream
@@ -1091,7 +1465,7 @@ def main():
             or args.polish
             or args.focus
             or args.match
-            or args.style is not None
+            or (directed and not args.profile)
             or args.phrasing is not None
             or args.auto_pauses is not None
             or args.check_reading
@@ -1177,14 +1551,13 @@ def main():
         or args.output
         or args.format
         or args.mode
-        or args.style is not None
         or args.phrasing
         or args.reduce_hiss
         or args.print_reading
         or args.speed is not None
     ):
         parser.error(
-            "--stream は標準、--fast、--turbo で使えます。声・辞書・スレッド数を指定できます。"
+            "--stream は標準、--fast、--turbo で使えます。声・辞書・スレッド数・--style・--scope・--instructions を指定できます。"
         )
     if args.threads is not None and args.threads < 1:
         parser.error("--threads は1以上で指定してください。")
@@ -1195,11 +1568,9 @@ def main():
     if (args.fast or args.continue_lines) and (
         args.mf or args.match or args.focus or args.steady or args.retake
     ):
-        parser.error(
-            "--fast と --continue-lines はPDD用です。MFの機能とは併用できません。"
-        )
+        parser.error("--fast と --continue-lines はMFの機能と併用できません。")
     if args.continue_lines and (args.fast or args.pdd == 2):
-        parser.error("--continue-lines は標準精度のPDD 4で指定してください。")
+        parser.error("--continue-lines は標準精度のPDD 4またはRFで指定してください。")
     if args.fast and args.auto_pauses is None:
         args.auto_pauses = False
     if args.mf_steps is not None and (not args.mf or args.steady):
@@ -1223,16 +1594,24 @@ def main():
         or args.mf
         or args.match
         or args.focus
-        or args.phrasing
+        or (args.phrasing and not args.profile)
         or args.polish
         or args.continue_lines
     ):
-        parser.error("--radio-pauses は標準または gentle のファイル合成用です。")
+        parser.error(
+            "--radio-pauses は標準、gentle、または --profile のファイル合成用です。"
+        )
     if args.list_voices:
         for name in voice_names():
             print(name)
         return
     voice = args.voice
+    if args.profile:
+        if args.style is None:
+            args.style = profile.style
+        args.instructions = args.instructions or profile.instructions
+        args.scope = args.scope or profile.scopes
+        args.auto_pauses = False
     reference_dir = (
         args.reference_dir.expanduser()
         if args.reference_dir
@@ -1272,21 +1651,22 @@ def main():
     ):
         option = "--score" if args.score else "--print-reading"
         parser.error(f"{option} は合成用オプションと一緒に使えません。")
-    if args.style is not None and (
-        not args.style.strip() or re.search(r"[\[\]<>\r\n\x00]", args.style)
-    ):
+    if args.style is not None and not valid_style(args.style):
         parser.error("--style は角括弧を付けずに1行で指定してください。")
     if args.focus and not args.match:
         parser.error("--focus には --match が必要です。")
     if args.match and args.smooth:
         parser.error("--match と --smooth は併用できません。")
     other_mode = args.retake or args.steady or args.smooth or args.polish or args.mode
-    standard = not other_mode and args.style is None and args.phrasing is None
-    check_articulation = (standard or gentle) and not args.focus
+    style = None if args.style is None else f"[{args.style.strip()}] "
+    standard = not other_mode and not directed and args.phrasing is None
+    check_articulation = (standard or gentle or bool(args.profile)) and not args.focus
     radio_pauses = None
     if args.radio_pauses:
         if not check_articulation:
-            parser.error("--radio-pauses は標準または gentle で指定してください。")
+            parser.error(
+                "--radio-pauses は標準、gentle、または --profile で指定してください。"
+            )
         from filler_pauses import load_profile
 
         radio_pauses = load_profile(args.radio_pauses)
@@ -1296,17 +1676,23 @@ def main():
         )
     if args.check_reading and not check_articulation:
         parser.error(
-            "--check-reading は標準の読み方か --mode gentle で指定してください。"
+            "--check-reading は標準、--mode gentle、または --profile で指定してください。"
         )
     if args.pdd is None and not (
-        args.mf or args.steady or args.retake or args.match or args.focus
+        args.mf or args.rf or args.steady or args.retake or args.match or args.focus
     ):
         args.pdd = DEFAULT_PDD
     if resident and args.pdd is None:
         parser.error("--resident はPDDの合成時のみ指定できます。")
     auto_match = args.match is None and args.reference_dir is None and not args.polish
     if args.match is None:
-        args.match = not (args.score or other_mode or args.pdd is not None)
+        args.match = not (
+            args.score
+            or other_mode
+            or args.pdd is not None
+            or args.rf
+            or args.audit_takes
+        )
     if other_mode and args.seed is None and args.phrasing is None:
         args.seed = GENTLE_SEED if gentle else 75275
     if args.reference_dir and not (args.score or args.match or args.polish):
@@ -1361,7 +1747,11 @@ def main():
                 first_only=args.stream_first,
                 chunks=args.stream_chunks,
                 turbo=args.turbo,
-                auto_pauses=args.auto_pauses is not False,
+                auto_pauses=not directed and args.auto_pauses is not False,
+                style=style,
+                scopes=args.scope,
+                voice_caption=args.voice_caption,
+                instructions=args.instructions,
                 seed=75275 if args.seed is None else args.seed,
                 progress=sys.stderr if args.stream_progress else None,
             )
@@ -1375,7 +1765,16 @@ def main():
             else Path(args.file).expanduser().read_text(encoding="utf-8-sig")
         )
     )
-    lines = list(split_text(text))
+    v4 = studio_engine is not None and profile.model == "v4"
+    adaptive = (
+        v4
+        or (
+            profile.measurements is not None
+            and not args.turbo
+            and profile.model != "drama"
+        )
+    ) and not args.phrasing
+    lines = directed_lines(text, v4=v4) if adaptive else list(split_text(text))
     if not lines or "\x00" in text:
         parser.error("読み上げる文章を入力してください。")
     if args.print_reading:
@@ -1387,6 +1786,21 @@ def main():
     ) or (args.seed is not None and not 0 <= args.seed <= 2**53 - len(lines)):
         parser.error("速さと乱数の範囲を確認してください。")
     plan = phrasing(args.phrasing, args.seed, len(lines))
+    if (
+        studio_engine
+        and studio_engine.drama
+        and plan.speeds
+        and any(v is not None for v in plan.speeds)
+    ):
+        parser.error("Drama は区間ごとの speeds にも対応していません。")
+    if args.instructions is not None:
+        plan = replace(
+            plan,
+            instructions=[
+                item or args.instructions
+                for item in (plan.instructions or [None] * len(lines))
+            ],
+        )
     target = output_path(args.output, args.format, directory=voice.output)
     bright = (
         args.mode == "bright"
@@ -1406,7 +1820,7 @@ def main():
         plan = replace(plan, instructions=[voice.gentle_instructions] * len(lines))
     elif bright:
         plan = bright_plan(voice, lines, plan)
-    elif standard:
+    elif standard and not args.profile:
         # The short-line prompt adds too many pauses to long explanations.
         plan = replace(
             plan,
@@ -1415,9 +1829,9 @@ def main():
                 for line in lines
             ],
         )
-    speed = args.speed
+    speed = args.speed or profile.speed
     if speed is None:
-        speed = DEFAULT_SPEED if standard else 1.0 if gentle else 0.93
+        speed = DEFAULT_SPEED if standard or args.profile else 1.0 if gentle else 0.93
     if args.steady and plan.instructions and any(plan.instructions):
         parser.error("区間ごとの instructions と --steady は併用できません。")
     focus = None
@@ -1425,11 +1839,33 @@ def main():
         from matching import read_focus
 
         focus = read_focus(args.focus.expanduser(), lines)
-    if not BINARY.is_file():
+    if not studio_engine and not BINARY.is_file():
         raise FileNotFoundError(BINARY)
     from concurrent.futures import ThreadPoolExecutor
     from tempfile import TemporaryDirectory
 
+    direction = None
+    if not args.turbo and (
+        args.studio_dir
+        or profile.candidates > 1
+        or profile.measurements
+        or profile.verify_reading
+    ):
+        from direction import Direction
+
+        if args.studio_dir:
+            args.studio_dir = args.studio_dir.absolute()
+        direction = Direction(profile, args.studio_dir)
+        plan = direction.plan(
+            lines,
+            plan,
+            speed,
+            fixed_speed=args.speed is not None
+            or profile.speed is not None
+            or profile.model == "drama",
+            manual=bool(args.phrasing),
+            explicit_prompt=explicit_prompt,
+        )
     reference_dir = reference_dir.absolute()
     os.chdir(ROOT)
     target.parent.mkdir(parents=True, exist_ok=True)
@@ -1468,8 +1904,14 @@ def main():
             threads=args.threads,
             continue_lines=args.continue_lines,
             mf_steps=args.mf_steps,
+            guidance=guidance if args.rf else None,
+            audit_takes=args.audit_takes,
+            direction=direction,
+            shared_engine=studio_engine,
             voice=voice,
-            style=None if args.style is None else f"[{args.style.strip()}] ",
+            style=style,
+            scopes=args.scope,
+            voice_caption=args.voice_caption,
             bright=bright,
             smooth=args.smooth,
             retake=args.retake,
@@ -1477,6 +1919,7 @@ def main():
             drafts=drafts,
             startup_pool=pool
             if pending is None
+            and studio_engine is None
             and (check_articulation or bright)
             and not args.polish
             and not args.turbo
@@ -1523,6 +1966,10 @@ def main():
                 f"保存音声の類似度 {final['similarity']:.5f}（比較用録音{final['references']}本）",
                 file=sys.stderr,
             )
+        if args.studio_master:
+            from studio import master
+
+            master(args.studio_dir)
         os.link(output, target)
     print(
         f"合成音声 {duration:.2f}秒 / 保存まで {perf_counter() - start:.2f}秒",

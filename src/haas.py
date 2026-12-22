@@ -62,10 +62,12 @@ def timed_words(path: Path):
     return [(token["end"], token["text"]) for token in tokens or []]
 
 
-def transcribe(audio):
+def transcribe(audio, *, timestamps=False):
     import soundfile as sf
 
     with TemporaryDirectory() as folder:
         path = Path(folder) / "take.wav"
         sf.write(path, audio, 48000, subtype="PCM_16")
+        if timestamps:
+            return timed_words(path)
         return recognize(path)

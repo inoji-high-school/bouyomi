@@ -72,7 +72,7 @@ cd bouyomi
 
 | 確認すること | 結果 |
 | --- | --- |
-| 試し読み | 標準の MP3 と高速モードの一時 WAV を検査します。「標準・高速で試し読みできました」と出たら、最後に表示された MP3 を再生します。 |
+| 試し読み | 設定ファイルの既定値にかかわらず、試し読みは `--profile standard` を使います。標準の MP3 と高速モードの一時 WAV を検査します。「標準・高速で試し読みできました」と出たら、最後に表示された MP3 を再生します。 |
 | コマンド | 新しいターミナルで `bouyomi --help` を実行します。登録先は通常 `~/.local/bin/bouyomi` です。既存のコマンドは上書きしません。 |
 | 声 | `bouyomi --list-voices` で確認します。最初に登録した声が既定です。別の声は `recordings/demo/` に音源を置き、[`bouyomi setup --voice demo`](../README.md#声を追加する) で追加できます。 |
 
@@ -82,13 +82,26 @@ cd bouyomi
 
 ### 使い方ごとのダウンロード量
 
-合成モデルは次のタイミングで自動取得します。同じモデルを使う設定なら、2回目からは保存済みのファイルを使います。
+録音や比較用 WAV のない新規環境で、通常のセットアップが取得する合成モデルは **PDD 4 のみ**です。radio、expressive、soft、asmr も PDD 4 で動きます。その他の合成モデルは使うときに選びます。同じモデルを使う設定なら、2回目からは保存済みのファイルを使います。
 
 | 使うとき | 合成モデル | 未取得の場合 |
 | --- | --- | --- |
 | 初回セットアップ。標準、`--full`、`--fast`、`--turbo --pdd 4` で共用 | [PDD 4](https://huggingface.co/sakasegawa/Irodori-TTS-v5-Small-PDD-4step-GGUF) | 約1.76 GB |
 | `--turbo` または `--pdd 2` | [PDD 2](https://huggingface.co/sakasegawa/Irodori-TTS-v5-Small-PDD-2step-GGUF) | 約1.76 GB |
 | `--mf`、`--match`、`--focus`、`--steady`、`--retake` | [MF](https://huggingface.co/sakasegawa/Irodori-TTS-v5-Small-MF-GGUF) | 約1.65 GB |
+| `--rf` | Irodori v5 RF | 約1.66 GB |
+
+### 用途ごとに追加するもの
+
+[Studio](studio.md) とその依存ツールは任意です。`setup.sh` は Node.js、speech.cpp、Irodori v4 系、Drama-3-Japanese を導入しません。`--dev` でもこれらは取得しません。
+
+| 使う機能 | 追加するもの |
+| --- | --- |
+| `studio tts`、`studio serve` | speech.cpp。Irodori のモデル名を指定した場合は未取得なら初回に取得 |
+| `studio batch`、`audit`、`assemble`、`make-voice` | Node.js 24 以上。ローカル合成・声の登録・音声認識には speech.cpp も必要 |
+| Drama-3-Japanese | [GGUF と付属 JSON](../vendor/japanese-tts-asmr/references/drama3ja.md)を別途取得。Q4_K は約22.36 GB。通常の声やラジオ風の読み上げには不要 |
+| `--check-reading` | [Haas または Whisper](development.md#読み間違いを調べる) を別途準備 |
+| `--radio-pauses` | Haas と手元の録音から測った間のファイル |
 
 **表に含まれない容量**
 

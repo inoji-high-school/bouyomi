@@ -51,6 +51,9 @@ class TestSpeech(unittest.TestCase):
     def setUp(self):
         folder = self.enterContext(TemporaryDirectory())
         self.enterContext(patch("voices.VOICES", Path(folder)))
+        self.profile = self.enterContext(
+            patch("speak.default_profile", return_value="standard")
+        )
 
     def test_float_samples_matches_every_pcm16_value(self):
         import numpy as np
@@ -73,8 +76,19 @@ class TestSpeech(unittest.TestCase):
             raise ImportError("missing resampler")
 
         def launch(
-            voice, *, decoder, pdd, fast, threads, turbo, resident, pack_int8, parallel
+            voice,
+            *,
+            decoder,
+            pdd,
+            fast,
+            threads,
+            turbo,
+            resident,
+            pack_int8,
+            parallel,
+            rf,
         ):
+            self.assertFalse(rf)
             self.assertEqual(pdd, 4)
             self.assertIsNone(decoder)
             started.set()
@@ -223,6 +237,7 @@ class TestSpeech(unittest.TestCase):
                     "threads": 2,
                     "decoder": None,
                     "pdd": 4,
+                    "rf": False,
                 },
             )
             self.assertEqual(engine.speak.call_args.kwargs["speed"], 0.95)
@@ -1723,10 +1738,277 @@ class TestSpeech(unittest.TestCase):
             )
             self.assertEqual(second.kwargs, {"seed": 6, "speed": 1.15})
 
+    def test_cli_overrides_and_resets_delivery_per_segment(self):
+        with (
+            TemporaryDirectory() as d,
+            patch("speak.worker") as worker,
+            patch("speak.os.chdir"),
+        ):
+            path = Path(d) / "directions.json"
+            path.write_text(
+                json.dumps(
+                    {
+                        "seeds": [11, 12, 13],
+                        "pauses": [0, 0, 0, 0],
+                        "styles": ["gentle, breathy", None, None],
+                        "scopes": [["whisper", "slow"], [], None],
+                        "instructions": ["小声で。", None, None],
+                    }
+                )
+            )
+            self.assertEqual(
+                phrasing(path, None, 3).as_json(), json.loads(path.read_text())
+            )
+            engine = worker.return_value
+            engine.rate = 48000
+            engine.speak.return_value = (b"\x00\x10" * 4800, None)
+            with patch(
+                "sys.argv",
+                [
+                    "bouyomi",
+                    "ねえ。\n聞いて。\n秘密だよ。",
+                    "--style",
+                    "calm",
+                    "--scope",
+                    "soft",
+                    "--instructions",
+                    "自然に。",
+                    "--phrasing",
+                    str(path),
+                    "-o",
+                    str(Path(d) / "speech.wav"),
+                ],
+            ):
+                main()
+            calls = engine.speak.call_args_list
+            self.assertEqual(
+                [call.args[0] for call in calls],
+                [
+                    "<whisper><slow>[gentle, breathy] ねえ。</slow></whisper>",
+                    "[calm] 聞いて。",
+                    "<soft>[calm] 秘密だよ。</soft>",
+                ],
+            )
+            self.assertEqual(
+                [call.kwargs["instructions"] for call in calls],
+                ["小声で。", "自然に。", "自然に。"],
+            )
+
+    def test_stream_closes_scopes_for_each_segment(self):
+        engine = Mock(rate=48000)
+        engine.speak.return_value = (b"\x00\x10" * 4800, None)
+        stream_audio(
+            engine,
+            Voice("demo", style="warm"),
+            str,
+            ["ねえ。\n", "またね。"],
+            BytesIO(),
+            turbo=True,
+            scopes=["soft", "slow"],
+            instructions="静かに。",
+        )
+        self.assertEqual(
+            [call.args[0] for call in engine.speak.call_args_list],
+            [
+                "<soft><slow>[warm] ねえ。</slow></soft>",
+                "<soft><slow>[warm] またね。</slow></soft>",
+            ],
+        )
+        self.assertEqual(engine.speak.call_args.kwargs["instructions"], "静かに。")
+
+    def test_profile_is_independent_of_model(self):
+        with (
+            TemporaryDirectory() as d,
+            patch("speak.worker") as worker,
+            patch("speak.os.chdir"),
+        ):
+            engine = worker.return_value
+            engine.rate = 48000
+            engine.speak.return_value = (b"\x00\x10" * 4800, None)
+            for name, options in [
+                ("radio", []),
+                ("rf", ["--rf", "--cfg-scale-tag", "6"]),
+                ("asmr", ["--profile", "asmr"]),
+            ]:
+                if name != "asmr":
+                    options.extend(["--profile", "radio"])
+                with patch(
+                    "sys.argv",
+                    [
+                        "bouyomi",
+                        "ねえ。",
+                        *options,
+                        "-o",
+                        str(Path(d) / (name + ".wav")),
+                    ],
+                ):
+                    main()
+                request = engine.speak.call_args
+                self.assertEqual(worker.call_args.kwargs["rf"], name == "rf")
+                self.assertEqual(worker.call_args.kwargs["fast"], name != "rf")
+                self.assertNotIn("steps", request.kwargs)
+                self.assertEqual(
+                    request.kwargs.get("cfg_scale_tag"), 6 if name == "rf" else None
+                )
+                if name == "asmr":
+                    self.assertTrue(request.args[0].startswith("<whisper>"))
+                else:
+                    self.assertNotIn("whisper", request.args[0])
+                    self.assertIn("ラジオ", request.kwargs["instructions"])
+
+    def test_only_audited_audio_is_passed_to_continuation(self):
+        accepted = b"\x00\x10" * 24000 + bytes(9600)
+        with TemporaryDirectory() as d, patch("speak.worker") as worker:
+            engine = worker.return_value
+            engine.rate = 48000
+            engine.speak.side_effect = [
+                (bytes(48000), None),
+                (accepted, None),
+                (accepted, None),
+            ]
+            render(
+                ["ねえ。", "またね。"],
+                phrasing(None, 5, 2),
+                0.95,
+                Path(d) / "result.wav",
+                voice=Voice("demo"),
+                audit_takes=True,
+                continue_lines=True,
+            )
+            first, retry, following = engine.speak.call_args_list
+            self.assertEqual([first.kwargs["seed"], retry.kwargs["seed"]], [5, 6])
+            self.assertEqual(following.kwargs["previous"], ("ねえ。", accepted))
+
+    def test_failed_audit_does_not_publish_audio(self):
+        with (
+            TemporaryDirectory() as d,
+            patch("speak.worker") as worker,
+            patch("speak.os.chdir"),
+        ):
+            target = Path(d) / "failed.wav"
+            engine = worker.return_value
+            engine.rate = 48000
+            engine.speak.return_value = (b"\x00\x10" * 24000, None)
+            with (
+                patch(
+                    "sys.argv",
+                    ["bouyomi", "ねえ。", "--audit-takes", "-o", str(target)],
+                ),
+                self.assertRaises(RuntimeError),
+            ):
+                main()
+            self.assertEqual(engine.speak.call_count, 3)
+            self.assertFalse(target.exists())
+
+    def test_config_applies_to_plain_speech_but_explicit_direction_wins(self):
+        self.profile.return_value = "radio"
+        with (
+            TemporaryDirectory() as d,
+            patch("speak.worker") as worker,
+            patch("speak.os.chdir"),
+        ):
+            engine = worker.return_value
+            engine.rate = 48000
+            engine.speak.return_value = (b"\\x00\\x10" * 4800, None)
+            for n, (flags, expected) in enumerate(
+                [
+                    ([], "[conversational, relaxed, warm] ねえ。"),
+                    (["--profile", "standard"], "ねえ。"),
+                    (["--profile", "soft"], "<soft>[warm, gentle] ねえ。</soft>"),
+                    (["--style", "happy"], "[happy] ねえ。"),
+                    (["--mode", "calm"], "[soft, low pitch] ねえ。"),
+                ]
+            ):
+                with (
+                    self.subTest(flags=flags),
+                    patch(
+                        "sys.argv",
+                        ["bouyomi", *flags, "ねえ。", "-o", str(Path(d) / f"{n}.wav")],
+                    ),
+                ):
+                    main()
+                    self.assertEqual(engine.speak.call_args.args[0], expected)
+            self.profile.assert_called_once()
+
+    def test_caption_replaces_default_voice_and_rf_controls_reach_engine(self):
+        with (
+            TemporaryDirectory() as d,
+            patch("speak.worker") as worker,
+            patch("speak.os.chdir"),
+            patch("voices.default_voice", return_value=Voice("demo")),
+        ):
+            engine = worker.return_value
+            engine.rate = 48000
+            engine.speak.return_value = (b"\\x00\\x10" * 4800, None)
+            with patch(
+                "sys.argv",
+                [
+                    "bouyomi",
+                    "--rf",
+                    "--voice-caption",
+                    "低い声",
+                    "--cfg-min-t",
+                    "0.4",
+                    "--cfg-scale-voice-caption",
+                    "3.1",
+                    "--cfg-guidance-mode",
+                    "alternating",
+                    "ねえ。",
+                    "-o",
+                    str(Path(d) / "a.wav"),
+                ],
+            ):
+                main()
+            call = engine.speak.call_args
+            self.assertEqual(call.args[1], "none")
+            self.assertEqual(call.kwargs["voice_caption"], "低い声")
+            self.assertEqual(call.kwargs["cfg_min_t"], 0.4)
+            self.assertEqual(call.kwargs["cfg_scale_voice_caption"], 3.1)
+            self.assertEqual(call.kwargs["cfg_guidance_mode"], "alternating")
+
+    def test_invalid_cli_directions(self):
+        for flags in (
+            ["--rf", "--balanced"],
+            ["--rf", "--cfg-min-t-tag", "1.1"],
+            ["--rf", "--cfg-scale-voice-caption", "1"],
+            ["--rf", "--speaker-kv-max-layers", "3"],
+            ["--rf", "--cfg-min-t", "0.7", "--cfg-max-t", "0.3"],
+            ["--voice-caption", " ", "--mf"],
+            ["--voice-caption", "低い声", "--mf"],
+            ["--cfg-scale-tag", "7"],
+            ["--rf", "--cfg-scale-tag", "nan"],
+            ["--rf", "--cfg-scale-speaker", "3"],
+            ["--audit-takes", "--turbo"],
+            ["--scope", "fast", "--scope", "slow"],
+            ["--instructions", " "],
+            ["--instructions", "明るく。", "--steady"],
+            ["--scope", "soft", "--print-reading"],
+        ):
+            with (
+                self.subTest(flags=flags),
+                patch("sys.argv", ["bouyomi", "声。", *flags]),
+                self.assertRaises(SystemExit) as error,
+            ):
+                main()
+            self.assertEqual(error.exception.code, 2)
+
     def test_invalid_line_directions(self):
         with TemporaryDirectory() as d:
             path = Path(d) / "timing.json"
             for key, values in [
+                ("styles", [None, [], [1], ["[gentle]"], ["<soft>"], [" "]]),
+                (
+                    "scopes",
+                    [
+                        None,
+                        [],
+                        ["soft"],
+                        [["loud"]],
+                        [["fast", "slow"]],
+                        [["soft", "soft"]],
+                        [[{}]],
+                    ],
+                ),
                 ("instructions", [None, [], "明るく", [1], ["  "], ["a\x00b"]]),
                 ("speeds", [None, [], "1", [False], [0], [-1], [float("nan")]]),
             ]:

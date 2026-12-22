@@ -1,0 +1,40 @@
+{
+  "defaults": {
+    "model": "irodori-tts-v5",
+    "voice": "echan",
+    "voice_file": "../voices/echan-irodori.voice.gguf",
+    "asr": "haas-ja-v1.5",
+    "tail_check": true,
+    "max_retries": 3,
+    "continuation_max_sec": 12
+  },
+  "lines": [
+    {
+      "id": "01_welcome",
+      "text": "<soft>[intimate, breathy]おかえり。今日も一日、お疲れさま。[pause]こっち向いて。</soft>",
+      "instructions": "soft intimate Japanese whisper-like close-mic voice, gentle and warm",
+      "seed": 42
+    },
+    {
+      "id": "02_close_soft",
+      "text": "<soft>[intimate, breathy][soft exhale]ほら、肩の力抜いて。[pause]あたしがそばにいるよ。</soft>",
+      "continue_from": "01_welcome",
+      "seed": 100
+    },
+    {
+      "id": "03_ear_lick_sfx",
+      "text": "<soft>[intimate, breathy][wet mouth and tongue sounds]んっ……[wet sucking and lip-smacking sounds]んむっ……[soft exhale]ふぅ……</soft>",
+      "cfg_scale_tag": 8.1,
+      "cfg_scale_speaker": 3.1,
+      "nonverbal": true,
+      "tail_check": false,
+      "seed": 200
+    },
+    {
+      "id": "04_extreme_whisper",
+      "text": "<whisper>三、二、一……ゼロ。[pause]もう、何も考えなくていいよ。おやすみ。</whisper>",
+      "cfg_scale_tag": 8.4,
+      "seed": 300
+    }
+  ]
+}

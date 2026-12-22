@@ -33,9 +33,10 @@ case "${1:-}" in
             './setup.sh --dev    読み上げに加えてテストと評価用のパッケージを導入' \
             './setup.sh --check  OS・依存ツール・再ビルドの要否だけを確認（変更なし）' \
             'Ubuntu 24.04 では不足パッケージを apt-get で導入します（一般ユーザーの場合のみ sudo）。' \
-            '初回は PDD 4（約1.76 GB）と読み辞書を取得します。PDD 2 と MF は使うときに自動取得します。' \
+            '初回は PDD 4（約1.76 GB）と読み辞書を取得します。PDD 2、MF、RF は使うときに自動取得します。' \
             'output/<ボイス名>/references/select/ に比較用 WAV があれば WavLM も取得します。' \
-            'Whisper は読み間違いを検証するときだけ別途取得します。詳しくは README.md を参照してください。'
+            'Studio、Node.js、speech.cpp、Irodori v4、Drama-3-Japanese は任意です。この処理では取得しません。' \
+            'Haas・Whisper は読み間違いを検証するときだけ別途取得します。詳しくは docs/setup.md を参照してください。'
         exit 0 ;;
     ''|--dev|--check) ;;
     *) fail "$usage" ;;
@@ -192,11 +193,11 @@ if [[ -n "$initial_voice" ]]; then
     fi
 fi
 echo '標準・高速で試し読みします。'
-audio=$(./bouyomi 'こんにちは。今日もいい天気ですね。')
+audio=$(./bouyomi --profile standard 'こんにちは。今日もいい天気ですね。')
 check_audio "$audio" mp3
 tmp=$(mktemp -d)
 trap 'rm -f "$tmp/test.wav"; rmdir "$tmp"' EXIT
-./bouyomi --fast --seed 75275 'こんにちは。' --format wav -o "$tmp/test.wav" >/dev/null
+./bouyomi --profile standard --fast --seed 75275 'こんにちは。' --format wav -o "$tmp/test.wav" >/dev/null
 check_audio "$tmp/test.wav" pcm_s16le
 echo '標準・高速で試し読みできました。'
 echo '--turbo 用のモデルがない場合、初回に約1.76 GB を追加で取得します。追加取得を避けるには --turbo --pdd 4 を使えます。'

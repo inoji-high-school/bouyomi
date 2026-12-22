@@ -58,6 +58,14 @@ bouyomi は [irodori-cpu](https://github.com/nyosegawa/irodori-cpu) を使って
 
 ## 自分で操作したいとき
 
+普段は `bouyomi 'おはよう。'` で標準の balanced を使えます。ラジオ風に話すときは `bouyomi --profile radio 'あの、昨日のことなんですけど。'`、ささやくときは `--profile asmr` を使います。[演技の強さを変える方法](docs/usage.md#声の表情を変える)
+
+[元のラジオ音源から話速・抑揚・間を測り、普通の文章に反映する](docs/radio.md)こともできます。
+
+毎回ラジオ風にするには、`~/.config/bouyomi/config.toml` に `profile = "radio"` を書きます。今回だけ通常の声に戻すには `bouyomi --profile standard 'おはよう。'` を使います。[既定の話し方を選ぶ](docs/usage.md#既定の話し方を選ぶ)
+
+音声の候補を残して比較したり、効果音を検査したりするには [bouyomi studio](docs/studio.md) を使います。[上流の SKILL.md](vendor/japanese-tts-asmr/SKILL.md) と [参考資料](vendor/japanese-tts-asmr/references/) も同梱しています。
+
 <details>
 <summary>初めてのセットアップと、声の追加方法を開く</summary>
 

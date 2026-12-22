@@ -1,0 +1,9 @@
+{
+  "sample_rate": 48000,
+  "soft_knee": 0.78,
+  "clips": [
+    {"id": "hello", "file": "../output/radio-takes/hello.wav", "fade_in_ms": 20},
+    {"id": "story", "file": "../output/radio-takes/story.wav", "crossfade_ms": 30, "gain_db": -1},
+    {"id": "bye", "file": "../output/radio-takes/bye.wav", "gap_ms": 450, "fade_out_ms": 100}
+  ]
+}

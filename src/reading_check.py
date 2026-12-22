@@ -87,7 +87,7 @@ def load_transcriber(vocabulary, *, local_model=None, prefer_haas=False):
     return transcribe
 
 
-def check_reading(line, spoken, audio, seed, retry, transcribe, log):
+def check_reading(line, spoken, audio, seed, retry, transcribe, log, *, audit=None):
     """Only replace a suspected misreading when the entire second take matches."""
     expected = reading_key(spoken)
     if not expected or len(audio) > MAX_SAMPLES:
@@ -102,7 +102,10 @@ def check_reading(line, spoken, audio, seed, retry, transcribe, log):
 
     new_seed = (seed + 10007) % 2**53
     candidate = retry(new_seed)
-    second = transcribe(candidate) if len(candidate) <= MAX_SAMPLES else None
+    issue = audit(candidate) if audit else None
+    second = (
+        transcribe(candidate) if not issue and len(candidate) <= MAX_SAMPLES else None
+    )
     accepted = (
         second is not None
         and reading_key(second) == expected
@@ -118,6 +121,8 @@ def check_reading(line, spoken, audio, seed, retry, transcribe, log):
         "retry_heard": second,
         "accepted": accepted,
     }
+    if issue:
+        record["retry_issue"] = issue
     log.parent.mkdir(parents=True, exist_ok=True)
     with log.open("a", encoding="utf-8") as stream:
         stream.write(json.dumps(record, ensure_ascii=False) + "\n")

@@ -94,7 +94,7 @@ bouyomi --mode calm 'おやすみ。明日もまた、ここで会おうね。'
 | --- | ---: | ---: | --- | --- |
 | 標準 | 0.95倍 | 4 | 無効 | あり |
 | `--mf` | 0.95倍 | 6 | 録音と WavLM があれば自動 | あり |
-| `--style`、`--phrasing` | 0.93倍 | 4 | MF で録音と WavLM があれば自動 | あり |
+| `--style`、`--scope`、`--instructions`、`--phrasing` | 0.93倍 | 4 | MF で録音と WavLM があれば自動 | あり |
 | `--mode gentle` | 1.0倍 | 4（MF では6） | 無効 | あり |
 | `--mode bright` で行別の指示が有効 | 0.93倍 | 4（MF では6） | 無効 | あり |
 | その他の `--mode`、`--smooth`、`--retake`、`--polish` | 0.93倍 | 4 | 無効 | なし |
@@ -186,6 +186,64 @@ bouyomi --full --no-match --seed 813420 --speed 0.95 --format wav 'ねえ、明�
 bouyomi --mode gentle --full --no-match --seed 813420 --speed 0.95 --format wav 'ねえ、明日もここで待ち合わせしよっか。'
 ```
 
+## 既定の話し方を選ぶ
+
+ユーザーごとの設定ファイルは `~/.config/bouyomi/config.toml` です。`XDG_CONFIG_HOME` を設定した場合は、その下の `bouyomi/config.toml` を使います。次の1行を保存すると、次の呼び出しからラジオ風に変わります。
+
+```toml
+profile = "radio"
+```
+
+| 値 | 話し方 |
+| --- | --- |
+| `standard` | 声に登録した設定を使う。設定ファイルがないときの既定 |
+| `radio` | 一人の聞き手に向けた落ち着いた雑談 |
+| `expressive` | 驚きや笑みを交えた会話 |
+| `soft` | 声を残したやわらかな小声 |
+| `asmr` | 息を混ぜたささやき |
+
+この作業フォルダだけ変える場合は、[設定例](../config/profile.example.toml)を参考に `config/local.toml` を作ります。こちらをユーザー設定より優先します。Git はこのファイルを追跡しません。[独自プロファイルと音源からの話し方の抽出](radio.md)も設定できます。
+
+- `--profile` は今回だけ設定を上書きします。`--profile standard` で従来の読み方を選べます。
+- `--mode`、`--steady`、`--auto-pauses`、`--style`、`--scope`、`--instructions`、`--phrasing` を明示した場合は、設定ファイルの演技を加えません。組み合わせるときは `--profile radio --scope soft` のように両方を指定します。
+- 話し方と計算方法は別々に選べます。`--balanced` だけを指定した場合も設定した話し方を使います。通常のストリームも同じ設定を読みます。`studio` は渡した制作条件をそのまま使います。
+
+## 声の表情を変える
+
+同じ文章と乱数で、話し方を聴き比べます。ファイル名は毎回自動で変わります。
+
+```sh
+bouyomi --balanced --seed 75275 'あの、昨日の帰り道にね、ちょっと面白いことがあったんですよ。'
+bouyomi --balanced --profile radio --seed 75275 'あの、昨日の帰り道にね、ちょっと面白いことがあったんですよ。'
+bouyomi --rf --profile radio --cfg-scale-tag 6 --cfg-scale-instructions 4 --seed 75275 'あの、昨日の帰り道にね、ちょっと面白いことがあったんですよ。'
+```
+
+`--profile radio` は聞き手一人に語りかけるように指示します。[録音から間を測ったファイル](development.md#言いよどみの前後にある間を録音に近づける)があれば、`--radio-pauses output/pauses.json` を加えて言いよどみの前後を調整できます。プロファイルだけでは録音を読み込みません。
+
+`--profile asmr` は息を混ぜたささやきです。声を残した小声にするには `--profile asmr --scope soft` を使います。各プロファイルは単独なら balanced で動きます。英語タグ、範囲、日本語の指示は個別に上書きできます。
+
+演技の強さを変えるときだけ `--rf` を選びます。初回は未取得の Irodori v5 RF モデルを取得します。合成には時間がかかります。`--cfg-scale-tag` はタグ、`--cfg-scale-instructions` は話し方の指示、`--cfg-scale-speaker` は登録した声に対する重みです。数値は0以上で、0はその条件の追加の誘導を止めます。例の値は聴き比べの出発点です。
+
+保存前に音を確認するには `--audit-takes` を加えます。0.3秒未満、ほぼ無音、音割れ、語尾の途切れの疑いがある区間は乱数を変えて最大2回読み直します。3回とも失敗するとファイルを保存せずに終了します。短い相づちや意図した息だけの区間では検査を外してください。読み間違いの検査には別途 `--check-reading` を使います。
+
+`--scope` で声の出し方を選び、`--style` で表情を添えます。日本語での演技の指示は `--instructions` に渡します。
+
+```sh
+bouyomi --scope soft --style 'calm, warm' --instructions '低めの地声で、親しい人に話しかけるように。' '今日はここまで。'
+bouyomi --scope whisper --scope slow 'おやすみなさい。'
+```
+
+[日本語 TTS・ASMR の Irodori ガイド](https://github.com/shino369/japanese-tts-asmr/blob/main/references/irodori.md)に沿って、区間ごとにタグを閉じます。2つ目の例では各区間を `<whisper><slow>…</slow></whisper>` で囲みます。声や乱数によって効き方が変わります。
+
+| 範囲タグ | 使い方 |
+| --- | --- |
+| `soft`、`whisper` | やわらかな小声、ささやき声をそれぞれ試す |
+| `slow`、`fast` | ゆったり話す、早口で話す。両方は指定できない |
+| `forceful` | 声を張る |
+| `emphasis`、`stress` | 語句を強調する。短い語に強いアクセントを置く場合は `stress` を試す |
+
+一語だけを強調する場合は、短い原稿に直接 `今日は<emphasis>ここまで</emphasis>。[brief pause]またね。` と書けます。手書きのタグは自動分割や改行をまたがないようにします。間の長さを秒で決める場合は次の `pauses` を使います。
+
 ## 区間ごとに話し方と速さを変える
 
 改行して台本を区切ると、区間ごとに話し方を指定できます。次の内容を `reading.json` に保存し、3行の台本を読みます。
@@ -195,6 +253,8 @@ bouyomi --mode gentle --full --no-match --seed 813420 --speed 0.95 --format wav 
   "seeds": [75275, 75276, 75277],
   "pauses": [0.15, 0.55, 0.3, 0.6],
   "instructions": ["低めの地声で、静かに話す。", "落ち着いた低めの地声で、少し言葉を探しながら話す。", "少し照れながら、控えめな声で、ぽつりと言う。"],
+  "styles": ["calm", null, "shy, breathy"],
+  "scopes": [["soft"], [], ["whisper", "slow"]],
   "speeds": [0.93, 0.89, 0.92]
 }
 ```
@@ -209,9 +269,11 @@ printf '%s\n' 'ちょっと、聞いてください。' '私、さっきまで�
 | `seeds` | 分割後の区間ごとに乱数を1つ（0以上 2⁵³ 未満の整数）。`--seed` との併用は不可 |
 | `pauses` | 先頭、各区間の間、末尾の無音を秒で指定（各0〜10秒）。区間数より1つ多くする |
 | `instructions`（任意） | 区間ごとの[話し方の指示](https://github.com/nyosegawa/irodori-cpu/blob/v0.2.0/docs/options.md)。指示を入れる場合は `--steady` と併用不可 |
+| `styles`（任意） | `--style` と同じ角括弧なしの英語タグ。区間の指定を優先 |
+| `scopes`（任意） | 範囲タグを外側から順に配列で指定。`[]` ならその区間の `--scope` を解除 |
 | `speeds`（任意） | 区間ごとの倍率。`--speed` より優先 |
 
-任意の配列で `null` にした区間は個別指定を省きます。速さは `--speed` の値を使います。未指定なら `--phrasing` 単独で0.93倍、`--mode gentle` 併用時は1.0倍です。
+任意の配列で `null` にした区間は個別指定を省きます。`--style`、`--scope`、`--instructions` があればそれぞれ引き継ぎます。速さは `--speed` の値を使います。未指定なら `--phrasing` 単独で0.93倍、`--mode gentle` 併用時は1.0倍です。
 
 ### 声の上ずりや早口を抑える
 
@@ -263,7 +325,7 @@ bouyomi --continue-lines -f - <<'TEXT'
 TEXT
 ```
 
-一つながりの会話を改行で分けてください。区間の途中に自動で切れ目を追加する機能はありません。32ビット計算の PDD 4 専用です。
+一つながりの会話を改行で分けてください。区間の途中に自動で切れ目を追加する機能はありません。32ビット計算の PDD 4 または RF で使えます。
 
 直前の1区間だけを使い、コマンドを終了すると消えます。前後が合わせて60秒に近づくと、[前の言葉を繰り返す可能性](https://github.com/nyosegawa/irodori-cpu/blob/v0.2.0/docs/worker.md)があります。別の場面に移る場合はコマンドを分けます。
 
@@ -387,6 +449,7 @@ bouyomi --turbo --pdd 4 --stream --stream-chunks --stream-progress < examples/co
 | `--stream --fast` | 高音補正と音量調整を行う。間の読み直しは `--auto-pauses` で有効にできる |
 | `--stream --turbo` | 合成器の出力を直接渡すため、再生音量に注意 |
 
+- `--profile`、`--style`、`--scope`、`--instructions` を使うと各区間に同じ指定を適用し、間の自動読み直しを止めます。
 - 声、辞書、スレッド数を指定できます。話速は0.95倍固定で、`--speed` は使えません。
 - 空行は無視し、区間の間に無音を足しません。
 - `--seed` で最初の乱数を指定できます。既定は75275で、区間ごとに1ずつ増えます。

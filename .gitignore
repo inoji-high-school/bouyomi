@@ -22,3 +22,5 @@ __pycache__/
 *.safetensors
 *.pt
 *.npz
+
+/config/local.toml

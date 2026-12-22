@@ -56,7 +56,11 @@ def resolve(root, steps=4, decoder=None):
 def pull(root, variant):
     try:
         result = subprocess.run(
-            [root / "bin/irodori-cpu", "pull", f"irodori-tts-v5-{variant}"],
+            [
+                root / "bin/irodori-cpu",
+                "pull",
+                "irodori-tts-v5" if variant == "rf" else f"irodori-tts-v5-{variant}",
+            ],
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             text=True,

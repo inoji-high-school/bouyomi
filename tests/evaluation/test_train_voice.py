@@ -361,6 +361,11 @@ class TestTrainVoice(unittest.TestCase):
                 patch.object(train, "OUTPUT", root),
                 patch.object(train, "VOICES", root),
                 patch.object(train, "analyze", side_effect=analyze) as analysis,
+                patch.object(
+                    train.speak.speech_models,
+                    "resolve",
+                    return_value=("model.gguf", []),
+                ),
                 patch.object(train.subprocess, "run", side_effect=encode) as encoder,
                 patch.object(train, "sample") as sample,
                 patch.object(train, "read_audio", return_value=np.zeros(48000)),

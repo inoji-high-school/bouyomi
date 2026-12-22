@@ -26,6 +26,22 @@ class TestReadingCheck(unittest.TestCase):
             self.log,
         )
 
+    def test_failed_audio_audit_keeps_initial_take_and_records_reason(self):
+        result = check_reading(
+            "声",
+            "こえ",
+            self.first,
+            35,
+            self.retry,
+            Mock(side_effect=["あ", "こえ"]),
+            self.log,
+            audit=lambda audio: "音割れ",
+        )
+        self.assertEqual(result, (self.first, 35))
+        record = json.loads(self.log.read_text())
+        self.assertFalse(record["accepted"])
+        self.assertEqual(record["retry_issue"], "音割れ")
+
     def test_matching_take_needs_no_retry_or_log(self):
         audio, seed = self.check("not equal me")
         self.assertIs(audio, self.first)
