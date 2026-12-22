@@ -84,6 +84,50 @@ class TestRadio(unittest.TestCase):
             timeline = json.loads((folder / "timeline.json").read_text())
             self.assertEqual(timeline["clips"][1]["gap_ms"], (expected - 20) * 10)
 
+    def test_measured_takes_repair_noise_before_selection_and_keep_edges(self):
+        lines = ["はい。", "次です。"]
+        for decoder in ("fast-24k", "dena-768"):
+            with self.subTest(decoder=decoder):
+                folder = self.root / decoder
+                director = Direction(
+                    custom_profile(
+                        {"measurements": str(self.data), "candidates": 2}, self.root
+                    ),
+                    folder,
+                )
+                plan = director.plan(lines, phrasing(None, 1, 2), 1.0)
+                pcm = np.pad(tone(220), (4800, 0))
+                burst = slice(144 * 240, 147 * 240)
+                if decoder == "fast-24k":
+                    pcm[burst] = 0.02
+                engine = Mock(rate=RATE)
+                engine.speak.return_value = (
+                    (pcm * 32768).astype("<i2").tobytes(),
+                    None,
+                )
+                render(
+                    lines,
+                    plan,
+                    1.0,
+                    self.root / f"{decoder}.wav",
+                    voice=Voice("none"),
+                    shared_engine=engine,
+                    direction=director,
+                    repair_pauses=True,
+                    decoder=decoder,
+                )
+                self.assertEqual(engine.speak.call_count, 4)
+                for call in engine.speak.call_args_list:
+                    if decoder == "fast-24k":
+                        self.assertNotIn("repair_pauses", call.kwargs)
+                    else:
+                        self.assertEqual(call.kwargs["repair_pauses"], "keep")
+                for name in ("1-1", "1-2", "2-1", "2-2", "selected-1", "selected-2"):
+                    audio, rate = sf.read(folder / f"{name}.wav")
+                    self.assertEqual(rate, RATE)
+                    self.assertEqual(len(audio), len(pcm))
+                    self.assertLess(np.max(np.abs(audio[burst])), 0.001)
+
     def test_ending_group_needs_five_recordings_and_keeps_text_private(self):
         sf.write(self.root / "clip.wav", tone(220), RATE)
         manifest = self.root / "clips.jsonl"

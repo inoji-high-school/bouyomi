@@ -23,7 +23,7 @@
 
 ## 再生を始める境界
 
-- **改行で区切る** — `--stream` は声の見本、辞書、短文用の指示を使えます。標準では、区間全体の[音の特徴](https://github.com/nyosegawa/irodori-cpu/blob/v0.2.0/src/dit.cpp)を計算し、間の調整と高音補正を終えてから音声を返します。補正で先頭の波形も変わるためです。
+- **改行で区切る** — `--stream` は声の見本、辞書、短文用の指示を使えます。標準では、区間全体の[音の特徴](https://github.com/nyosegawa/irodori-cpu/blob/v0.2.1/src/dit.cpp)を計算し、間の調整と高音補正を終えてから音声を返します。補正で先頭の波形も変わるためです。
 - **句点でも区切る** — [`--stream-first` と `--stream-sentences`](usage.md#句点で合成を始める実験用) は引用の外の句点を使います。短い相づちの後に音が途切れることがあります。
 - **区間の途中から受け取る** — `--turbo --stream --stream-chunks` は波形ができた分から返します。入力の区切りが確定するまでは待ちます。
 
@@ -36,7 +36,7 @@
 | 次の依頼 | 合成器の動き |
 | --- | --- |
 | 起動条件が同じ | 待機中の合成器を再利用します。既定の fast と balanced は共有できます。 |
-| モデル・[精度](https://github.com/nyosegawa/irodori-cpu/blob/v0.2.0/docs/options.md#L73)・声・スレッド数などが違う | 待機中の合成器を入れ替えます。読み方、間の修正、語尾補正は依頼ごとに決めます。 |
+| モデル・[精度](https://github.com/nyosegawa/irodori-cpu/blob/v0.2.1/docs/options.md#精度)・声・スレッド数などが違う | 待機中の合成器を入れ替えます。読み方、間の修正、語尾補正は依頼ごとに決めます。 |
 | 常駐を指定しない単発の依頼 | 専用の合成器を使い、終了後に解放します。待機中の turbo は残ります。 |
 | 常駐中の合成器が使用中 | 同じモデルと精度で一時プロセスを起動します。処理が重なる間はメモリ使用量が増えます。 |
 
@@ -45,7 +45,7 @@
 <details>
 <summary>合成器の共有方法とメモリの使い方</summary>
 
-[worker の入出力仕様](https://github.com/nyosegawa/irodori-cpu/blob/v0.2.0/docs/worker.md)を保ち、[Unix ソケットでファイル記述子を渡す仕組み](https://docs.python.org/3.14/library/socket.html#socket.send_fds)で、一度に1件だけ合成器の入出力を貸し出します。
+[worker の入出力仕様](https://github.com/nyosegawa/irodori-cpu/blob/v0.2.1/docs/worker.md)を保ち、[Unix ソケットでファイル記述子を渡す仕組み](https://docs.python.org/3.14/library/socket.html#socket.send_fds)で、一度に1件だけ合成器の入出力を貸し出します。
 
 - 同じ OS ユーザーだけが操作できます。外部ネットワークに待受ポートを開きません。
 - 管理プロセスは常駐設定だけを保存します。原稿や音声は保存しません。
@@ -63,7 +63,7 @@ Muse で別の常駐サービスを使っているときは二重起動を避け
 
 ## 途切れた場合
 
-**先に再生を止めます。** 標準入力を閉じるだけでは、[送信済みの合成](https://github.com/nyosegawa/irodori-cpu/blob/v0.2.0/docs/worker.md)の音が返ります。
+**先に再生を止めます。** 標準入力を閉じるだけでは、[送信済みの合成](https://github.com/nyosegawa/irodori-cpu/blob/v0.2.1/docs/worker.md)の音が返ります。
 
 1. アプリは待ち音声を破棄し、古いストリームに `SIGTERM` を送ります。
 2. [`--stream-progress` の通知](usage.md#途中で止めて再開する)と再生位置を照らし合わせ、最後まで聴いた区間を特定します。`end_frame` は出力済みの累計フレーム数です。PCM の受信単位は区間の境界と一致しません。
@@ -76,7 +76,7 @@ Muse で別の常駐サービスを使っているときは二重起動を避け
 
 1. 常駐時はコマンドが借りた入出力を閉じ、管理プロセスに中断を通知します。
 2. 管理プロセスは合成器に停止を求め、古い出力を破棄します。合成中に届く次の入力は停止要求に限られます。
-3. [resident-cancel.patch](../patches/resident-cancel.patch) が[サーバーの停止判定](https://github.com/nyosegawa/irodori-cpu/blob/v0.2.0/tools/server.cpp)を常駐ワーカーに接続し、[音声生成の各層](https://github.com/nyosegawa/irodori-cpu/blob/v0.2.0/src/dit.cpp)の計算後にも停止を確認します。中断した層の出力は次の依頼に渡しません。
+3. [resident-cancel.patch](../patches/resident-cancel.patch) が[サーバーの停止判定](https://github.com/nyosegawa/irodori-cpu/blob/v0.2.1/tools/server.cpp)を常駐ワーカーに接続し、[音声生成の各層](https://github.com/nyosegawa/irodori-cpu/blob/v0.2.1/src/dit.cpp)の計算後にも停止を確認します。中断した層の出力は次の依頼に渡しません。
 4. [停止確認](../src/resident.py)を最大500ミリ秒待ちます。確認できなければ合成器を終了します。この時間は返答時間の上限ではありません。
 
 待機中に合成器や管理プロセスが終了した場合は、次の常駐依頼で起動し直します。合成途中の中断はエラーとして通知し、再生済みの文は自動で繰り返しません。

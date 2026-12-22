@@ -39,7 +39,7 @@ dev = [
 ]
 
 [tool.ty.environment]
-extra-paths = ["src", "bench", "build/irodori-cpu-0.2.0/skills/irodori-cpu/scripts"]
+extra-paths = ["src", "bench", "build/irodori-cpu-0.2.1/skills/irodori-cpu/scripts"]
 
 [tool.ty.analysis]
 # Native Praat extension and the separate, optional MLX transcription environment.

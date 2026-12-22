@@ -268,7 +268,7 @@ printf '%s\n' 'ちょっと、聞いてください。' '私、さっきまで�
 | --- | --- |
 | `seeds` | 分割後の区間ごとに乱数を1つ（0以上 2⁵³ 未満の整数）。`--seed` との併用は不可 |
 | `pauses` | 先頭、各区間の間、末尾の無音を秒で指定（各0〜10秒）。区間数より1つ多くする |
-| `instructions`（任意） | 区間ごとの[話し方の指示](https://github.com/nyosegawa/irodori-cpu/blob/v0.2.0/docs/options.md)。指示を入れる場合は `--steady` と併用不可 |
+| `instructions`（任意） | 区間ごとの[話し方の指示](https://github.com/nyosegawa/irodori-cpu/blob/v0.2.1/docs/options.md)。指示を入れる場合は `--steady` と併用不可 |
 | `styles`（任意） | `--style` と同じ角括弧なしの英語タグ。区間の指定を優先 |
 | `scopes`（任意） | 範囲タグを外側から順に配列で指定。`[]` ならその区間の `--scope` を解除 |
 | `speeds`（任意） | 区間ごとの倍率。`--speed` より優先 |
@@ -287,11 +287,11 @@ printf '%s\n' 'ちょっと、聞いてください。' '私、さっきまで�
 
 | 目的 | 指定 | 動作 |
 | --- | --- | --- |
-| 普段の会話 | 指定なし、または `--balanced` | PDD 4、w768の8ビット計算。重みを保持し、短い雑音と高音・語尾の震えを補正 |
-| 間を見直す | `--full` | PDD 4、w768、32ビット浮動小数点。間の調整と高音の補正を使う |
-| 高音補正を残して速くする | `--fast` | PDD 4、w768を8ビットで計算。間の再合成を省き、高音の補正を残す |
-| 生成時間を最優先する | `--turbo` | PDD 2、w384。繰り返し使う8ビットの重みを保持し、間の再合成と高音の補正を省く |
-| turboで標準の声に寄せる | `--turbo --pdd 4` | 標準のPDD 4と軽いw384を組み合わせる。高音の補正は省く |
+| 普段の会話 | 指定なし、または `--balanced` | PDD 4の8ビット計算、fast-24k。重みを保持し、短い雑音と高音・語尾の震えを補正 |
+| 間を見直す | `--full` | PDD 4の32ビット計算、fast-24k。間の調整と高音の補正を使う |
+| 高音補正を残して速くする | `--fast` | PDD 4の8ビット計算、fast-24k。間の再合成を省き、高音の補正を残す |
+| 生成時間を最優先する | `--turbo` | PDD 2、fast-24k。繰り返し使う8ビットの重みを保持し、間の再合成と高音の補正を省く |
+| turboで標準の声に寄せる | `--turbo --pdd 4` | 標準のPDD 4とfast-24kを組み合わせる。高音の補正は省く |
 | 言いかけから次の言葉へつなぐ | `--continue-lines` | 前の区間の読みと音声を渡す。時間とメモリが増える |
 
 どの指定でも読み上げの速さは変えません。8ビット計算では同じ乱数でも表情や音色が変わります。速度はCPUで変わります。[読み上げ時間の測定例](results.md)
@@ -310,7 +310,7 @@ bouyomi --turbo --repair-pauses -f examples/coffee.txt -o output/quick.wav
 - 音程の解析に16 kHzのコピーを使い、出力は48 kHzを保ちます。
 - 長い間の読み直しは既定で省きます。合成中は8ビットの重みを保持する分、`--fast` よりメモリを使います。
 
-32ビット計算で短い雑音を減らすには `--full --repair-pauses` を付けます。full と turbo のどちらでも、短い音を検出した箇所だけ近くの静かな区間を使って再生成します。行の長さは修正前の波形から決めます。
+32ビット計算で短い雑音を減らすには `--full --repair-pauses` を付けます。fast-24k では短い雑音を検出した箇所に、同じ行の静かな波形を重ねて滑らかに差し替えます。行の長さは修正前の波形から決めます。
 
 短い息や子音も検出する可能性があります。turboに高音や語尾の補正は加わりません。
 
@@ -327,7 +327,7 @@ TEXT
 
 一つながりの会話を改行で分けてください。区間の途中に自動で切れ目を追加する機能はありません。32ビット計算の PDD 4 または RF で使えます。
 
-直前の1区間だけを使い、コマンドを終了すると消えます。前後が合わせて60秒に近づくと、[前の言葉を繰り返す可能性](https://github.com/nyosegawa/irodori-cpu/blob/v0.2.0/docs/worker.md)があります。別の場面に移る場合はコマンドを分けます。
+直前の1区間だけを使い、コマンドを終了すると消えます。前後が合わせて60秒に近づくと、[前の言葉を繰り返す可能性](https://github.com/nyosegawa/irodori-cpu/blob/v0.2.1/docs/worker.md)があります。別の場面に移る場合はコマンドを分けます。
 
 ### 速く生成する
 
@@ -510,20 +510,36 @@ bouyomi --turbo --pdd 4 --stream-first --stream-chunks --stream-progress < examp
 
 ## 波形の生成を速くする
 
-標準では [DeNA PDD 4ステップ](https://huggingface.co/dena-ai/Irodori-TTS-v5-Small-PDD-4step) が音声の特徴を作り、軽量デコーダー w768 が波形に戻します。[DeNA の利用条件](https://huggingface.co/dena-ai/Semantic-DACVAE-Japanese-32dim-Distilled-Decoder)も参照してください。`demo` はその声の登録名に置き換えてください。
+標準では [DeNA PDD 4ステップ](https://huggingface.co/dena-ai/Irodori-TTS-v5-Small-PDD-4step) が音声の特徴を作り、fast-24k が波形に戻します。従来のデコーダーを使う場合は [DeNA の利用条件](https://huggingface.co/dena-ai/Semantic-DACVAE-Japanese-32dim-Distilled-Decoder)も参照してください。`demo` はその声の登録名に置き換えてください。
 
 ```sh
 bouyomi --voice demo --pdd 2 'おはようございます。' --format wav
 ```
 
-この例では [PDD 2ステップ版](https://huggingface.co/dena-ai/Irodori-TTS-v5-Small-PDD-2step/tree/13233a00063cfd5fd7b8252fcc9a489771fba70e) を使い、w768 のまま合成の計算回数を減らします。`--pdd 2` を外すと4ステップに戻ります。
+この例では [PDD 2ステップ版](https://huggingface.co/dena-ai/Irodori-TTS-v5-Small-PDD-2step/tree/13233a00063cfd5fd7b8252fcc9a489771fba70e) を使い、fast-24k のまま合成の計算回数を減らします。`--pdd 2` を外すと4ステップに戻ります。
 
 MF は `--mf` で選びます。`--match`、`--focus`、`--steady`、`--retake` を指定した場合も MF を使います。これらは `--pdd` と併用できません。
+
+### Fast Decoder を試す
+
+`--decoder fast-24k` で [Aratako の Fast Decoder](https://huggingface.co/Aratako/Semantic-DACVAE-Japanese-32dim-Fast-Decoder) を選べます。`--fast` は PDD の計算を8ビットにする指定です。単独ではデコーダーは変わりません。
+
+```sh
+./bouyomi --fast --pdd 4 --decoder fast-24k 'こんにちは。' -o fast4.wav
+./bouyomi --fast --pdd 2 --decoder fast-24k 'こんにちは。' -o fast2.wav
+./bouyomi --mf --no-match --decoder fast-24k 'こんにちは。' -o fast-mf.wav
+```
+
+初回に[約37 MB の重み](https://github.com/nyosegawa/irodori-cpu/releases/tag/v0.2.1)を取得します。24 kHz で生成し、worker が 48 kHz に変換してから保存します。変換しても [12 kHz より高い音](https://github.com/nyosegawa/irodori-cpu/blob/v0.2.1/docs/options.md#音声を作る-decoder-を選ぶ)は戻りません。
+
+- PDD の既定は fast-24k です。`--turbo` では固定です。`--balanced --decoder dena-768` で従来のデコーダーと間の再合成を使えます。
+- PDD では fast-24k でも `--repair-pauses` を使えます。`--retake` と `--match` は使えません。MF では `--no-match` で声の比較を省きます。
+- ほかの `--decoder` 指定と同じくファイル出力用です。速度の比較は[Mac の測定結果](results.md)を参照してください。
 
 <details>
 <summary>MF でデコーダーとステップ数を変える</summary>
 
-MF と `--decoder` を併用すると、指定したデコーダーが手元にない場合は自動で取得して変換します。
+MF と `--decoder dena-768` または `--decoder dena-384` を併用すると、指定したデコーダーが手元にない場合は自動で取得して変換します。
 
 **MF の波形生成を軽くする**には、`--mf --decoder dena-768` を使います。
 

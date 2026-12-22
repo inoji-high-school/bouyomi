@@ -41,6 +41,7 @@ printf '%s\n' "$out"
 
 この例は話し方の比較。モデルを比べる場合は[任意モデルの設定](../../../docs/radio.md)で実際のモデルと声を確認し、原稿・話者・演技条件を可能な限りそろえる。プロファイル名だけでモデルを断定しない。
 
+- [デコーダーを聴き比べる](../../../docs/usage.md#fast-decoder-を試す)ときは、同じ声・原稿・乱数で `--balanced`（既定の `fast-24k`）と `--balanced --decoder dena-768` を比べる。どちらも保存時は 48 kHz。`--fast` は計算精度の指定で、デコーダーの指定とは別。Studio の `render`、RF、v4、Drama にこの指定を渡さない。
 - 通常は Irodori v5 を使える。v4 と Drama は任意で、標準のセットアップには含まれない。未導入の Drama を通常の読み上げのために取得しない。
 - v4 と Drama はローカルの speech.cpp を使う。登録済みの v5 の声は自動で渡らない。同じ声で比べるには各モデルに対応した `voice_file` を確認する。Drama は GGUF と付属 JSON が必要で、速度指定には対応しない。
 - Studio の `render` は登録声や辞書を使う。直接 `batch` や `tts` を呼ぶ場合は必要な条件を明示する。上流スクリプトの詳細だけを[同梱の資料](../../../vendor/japanese-tts-asmr/SKILL.md)で確認する。

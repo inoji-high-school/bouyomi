@@ -151,7 +151,7 @@ def wait_for_client(listener, deadline):
 
 
 def serve(listener, key, command):
-    sys.path.insert(0, str(ROOT / "build/irodori-cpu-0.2.0/skills/irodori-cpu/scripts"))
+    sys.path.insert(0, str(ROOT / "build/irodori-cpu-0.2.1/skills/irodori-cpu/scripts"))
     from irodori_worker import Worker
 
     packed = command[command.index("--precision") + 1] == "int8"

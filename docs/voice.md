@@ -30,19 +30,19 @@ GGUF はファイル形式です。合成モデルと声の見本はどちらも
 
 | 入力 | 中身と役割 |
 | --- | --- |
-| [DeNA PDD 4ステップ](https://huggingface.co/dena-ai/Irodori-TTS-v5-Small-PDD-4step) と w768 | 標準の音声生成モデルとデコーダー |
-| PDD 2ステップと w384 | `--turbo` の既定。[速度と音色を調整する](usage.md#生成速度と表情を選ぶ) |
+| [DeNA PDD 4ステップ](https://huggingface.co/dena-ai/Irodori-TTS-v5-Small-PDD-4step) と `fast-24k` | 標準の音声生成モデルとデコーダー |
+| PDD 2ステップと `fast-24k` | `--turbo` の既定。[速度と音色を調整する](usage.md#生成速度と表情を選ぶ) |
 | [Irodori-TTS v5-Small-MF](https://huggingface.co/Aratako/Irodori-TTS-v5-Small-MF) | `--mf` で使うモデルの重み。`irodori-cpu` が CPU で動かします。標準は Q8_0 版、約1.65 GB |
-| `voices/default.gguf` | 手元で選んだ発話を[数値列に変換](https://github.com/nyosegawa/irodori-cpu/blob/v0.2.0/src/voice-file.cpp#L94-L136)した声の見本。長さや発話数は録音によって変わる |
+| `voices/default.gguf` | 手元で選んだ発話を[数値列に変換](https://github.com/nyosegawa/irodori-cpu/blob/v0.2.1/src/voice-file.cpp#L19-L58)した声の見本。長さや発話数は録音によって変わる |
 | 台本と指示 | 標準では49文字までに `instructions`、50文字以上に `long_instructions` を使う。話速は0.95倍 |
 
-1. irodori-cpu 0.2.0 が読み込み時に[見本から声の特徴を取り出します](https://github.com/nyosegawa/irodori-cpu/blob/v0.2.0/src/synthesizer.cpp#L128-L161)。モデルの重みは固定で、発話のたびに原音を検索して抑揚を写す処理はありません。
+1. irodori-cpu 0.2.1 が読み込み時に[見本から声の特徴を取り出します](https://github.com/nyosegawa/irodori-cpu/blob/v0.2.1/src/synthesizer.cpp#L138-L164)。モデルの重みは固定で、発話のたびに原音を検索して抑揚を写す処理はありません。
 2. bouyomi が区切りと指示を決め、合成に渡す文にだけ[辞書](usage.md#単語の読みを指定する)を適用します。たとえば「TTS」は「ティーティーエス」に変わります。
 3. 区間内の間はモデルが作ります。区間同士の間は結合時に加えます。
 
 ### 合成した後にどこを直すか
 
-**標準のファイル出力**は balanced です。PDD 4 と w768 で読み、短い雑音と高音・語尾の震えを補正します。PDD は8ステップでの読み直しと録音との部分照合を行いません。
+**標準のファイル出力**は balanced です。PDD 4 と `fast-24k` で読み、短い雑音と高音・語尾の震えを補正します。PDD は8ステップでの読み直しと録音との部分照合を行いません。
 
 **MF で読み上げる場合**は、次の流れで候補を選びます。実線は処理順、破線は照合用の入力です。[指定ごとの初回ステップ数や補正の有無](usage.md#標準ボイスで読み上げる)も確認できます。
 
@@ -98,7 +98,7 @@ flowchart TB
 - **間の割合**は、発話内の180ミリ秒以上の静かな区間の合計を、音声の長さで割った値です。冒頭・末尾の無音や改行で加える間は合計に含めません。調整用の音声57件、3,920発話の中央50%は約8.1〜21.3%でした。
 - **抑揚の幅**は、声の高さの上下各10%を除いた範囲を半音で表します。
 
-初回の間の割合が21.3%を超え、高さと抑揚を測れるときに、[話し方の指示](https://github.com/nyosegawa/irodori-cpu/blob/v0.2.0/docs/options.md)だけを変えます。文章、声、速さ、乱数、ステップ数はそろえます。
+初回の間の割合が21.3%を超え、高さと抑揚を測れるときに、[話し方の指示](https://github.com/nyosegawa/irodori-cpu/blob/v0.2.1/docs/options.md)だけを変えます。文章、声、速さ、乱数、ステップ数はそろえます。
 
 | 両候補に共通する項目 | 採用できる範囲 |
 | --- | --- |

@@ -5,12 +5,21 @@ import sys
 from pathlib import Path
 
 
+def uses_fast_decoder(steps, decoder):
+    return decoder == "fast-24k" or (decoder is None and steps is not None)
+
+
 def resolve(root, steps=4, decoder=None):
     folder = root / "models"
+    if steps not in (None, 2, 4):
+        raise ValueError("PDD は2または4ステップです。")
+    if uses_fast_decoder(steps, decoder):
+        variant = "mf" if steps is None else f"pdd{steps}"
+        local = folder / f"{variant}.gguf"
+        model = str(local) if steps and local.is_file() else pull(root, variant)
+        return model, ["--codec-decoder", "fast-24k"]
     if steps is not None:
-        if steps not in (2, 4):
-            raise ValueError("PDD は2または4ステップです。")
-        decoder = decoder or "dena-768"
+        assert decoder is not None
         model = folder / f"pdd{steps}.gguf"
         sidecar = folder / f"{decoder}.gguf"
         if model.is_file() and sidecar.is_file():

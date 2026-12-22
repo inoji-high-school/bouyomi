@@ -229,7 +229,7 @@ WAV のパスを複数並べると、入力順に番号とカナを表示しま�
 - 同梱ソースのアーカイブ、`build.sh`
 - `patches/blas.sh`、`patches/blas.cpp`、`patches/*.patch`
 
-[Irodori-CPU 0.2.0](https://github.com/nyosegawa/irodori-cpu/tree/v0.2.0) の同梱ソースに行列計算、部分読み直し、話者の計算結果の再利用、デコーダーの切り替えに使うパッチを当て、`uv tool run` で CMake 4.5.1 を取得します。
+[Irodori-CPU 0.2.1](https://github.com/nyosegawa/irodori-cpu/tree/v0.2.1) の同梱ソースに行列計算、部分読み直し、話者の計算結果の再利用、デコーダーの切り替えに使うパッチを当て、`uv tool run` で CMake 4.5.1 を取得します。
 
 Ubuntu では [OpenBLAS の開発用パッケージ](setup.md#ubuntu-で-blas-が見つからない) が必要かを [CPU の判定](../patches/blas.sh) で決めます。
 
@@ -252,7 +252,7 @@ CMAKE_BUILD_PARALLEL_LEVEL=4 ./build.sh
 bin/irodori-cpu --version
 ```
 
-ビルド時の計算テストが `ok` で終わり、標準モデルが利用でき、`irodori-cpu 0.2.0` と表示されることを確認します。
+ビルド時の計算テストが `ok` で終わり、標準モデルが利用でき、`irodori-cpu 0.2.1` と表示されることを確認します。
 
 ## 同時に2件読み上げるときのメモリを確認する
 
@@ -285,8 +285,9 @@ Linux で合計を測るときは、試行ごとに新しい cgroup で両方を
 
 | [speech_models.py](../src/speech_models.py) が選ぶ構成 | 合成器に渡す指定 |
 | --- | --- |
-| 変換済みの PDD を取得した場合 | [内蔵デコーダー](https://github.com/nyosegawa/irodori-cpu/blob/v0.2.0/docs/options.md)を `--codec-decoder w768-48k` または `--codec-decoder w384-48k` で選択 |
-| `models/` に PDD と指定のデコーダーがそろう場合、または MF でデコーダーを指定した場合 | [decoder.patch](../patches/decoder.patch) で `worker` と `say` に追加した `--decoder` で外部 GGUF を開く |
+| [Fast Decoder](usage.md#fast-decoder-を試す) を指定した場合 | `--codec-decoder fast-24k`。PDD は `models/pdd2.gguf` または `models/pdd4.gguf` があれば単独で使い、なければ取得。MF は従来どおり取得 |
+| DeNA のデコーダーを使い、変換済みの PDD を取得した場合 | [内蔵デコーダー](https://github.com/nyosegawa/irodori-cpu/blob/v0.2.1/docs/options.md)を `--codec-decoder w768-48k` または `--codec-decoder w384-48k` で選択 |
+| `models/` に PDD と指定のデコーダーがそろう場合、または MF で DeNA のデコーダーを指定した場合 | [decoder.patch](../patches/decoder.patch) で `worker` と `say` に追加した `--decoder` で外部 GGUF を開く |
 
 モデルの[取得時のパッチ](../patches/model-download.patch) は転送中断時に最大3回再試行します。進捗は標準エラーに出し、音声や保存先と区別します。
 
@@ -307,11 +308,11 @@ bin/irodori-cpu say irodori-tts-v5-mf --decoder models/dena-768.gguf --precision
 
 [DeNA の PDD 4ステップ版](https://huggingface.co/dena-ai/Irodori-TTS-v5-Small-PDD-4step/tree/a18e2a2f21398e3b870af86110804d551a6d216c)は、音声の特徴を生成する部分（DiT）を置き換えます。
 
-[0.2.0のサンプラー](https://github.com/nyosegawa/irodori-cpu/blob/v0.2.0/src/sampler.cpp)がモデルからステップ数を読み取ります。PDDには `--steps` を指定しません。
+[0.2.1のサンプラー](https://github.com/nyosegawa/irodori-cpu/blob/v0.2.1/src/sampler.cpp)がモデルからステップ数を読み取ります。PDDには `--steps` を指定しません。
 
 `pdd.patch` は、このプロジェクトで変換したGGUFに `pdd_intervals` がない場合に、変換時と同じく1ステップにつき1区間として扱います。
 
-普段の `./bouyomi` ではこのモデルと w768 を使います。
+普段の `./bouyomi` ではこのモデルと `fast-24k` を使います。従来の w768 は `--balanced --decoder dena-768` で選べます。
 
 [PDD 2ステップ版](https://huggingface.co/dena-ai/Irodori-TTS-v5-Small-PDD-2step/tree/13233a00063cfd5fd7b8252fcc9a489771fba70e) は `./bouyomi --pdd 2 'こんにちは。'` で初めて使うときに取得します。
 
@@ -379,7 +380,7 @@ bin/irodori-cpu say models/test-pdd4.gguf --voice none --threads 8 --precision f
 - 新しいプロセスで1文だけ読む場合には、この再利用による短縮はありません。
 - 再利用の確認では、同じワーカーに異なる文と指示を交互に渡し、変更前後で音声が一致することを確認します。
 
-`patches/worker.patch` は[上流の通信手順](https://github.com/nyosegawa/irodori-cpu/blob/v0.2.0/docs/worker.md)で直前の音声を送り、同じリクエストに辞書適用後の読みを添えます。
+`patches/worker.patch` は[上流の通信手順](https://github.com/nyosegawa/irodori-cpu/blob/v0.2.1/docs/worker.md)で直前の音声を送り、同じリクエストに辞書適用後の読みを添えます。
 
 - 高音の補正は保存直前に行います。
 
@@ -413,7 +414,7 @@ bin/irodori-cpu say models/test-pdd4.gguf --voice none --threads 8 --precision f
 
 turbo で1区間を直接保存するときと、複数行を `--repair-pauses` 付きで逐次保存するとき、`src/speak.py` は合成リクエストに `file_gain` を付けます。
 
-- `patches/file-gain.patch` は[上流の worker](https://github.com/nyosegawa/irodori-cpu/blob/v0.2.0/tools/worker.cpp) がPCM16に変換した後、倍率をfloat32で掛けて負の無限大方向に丸めます。
+- `patches/file-gain.patch` は[上流の worker](https://github.com/nyosegawa/irodori-cpu/blob/v0.2.1/tools/worker.cpp) がPCM16に変換した後、倍率をfloat32で掛けて負の無限大方向に丸めます。
 - 複数行のときは `repair_pauses=trim` で切り出した行全体を一度に受け取り、倍率を掛ける前に行の両端240サンプルだけをフェードします。
 - 末尾のフェードが送信単位をまたいでも行内の位置を使います。
 - Pythonは受け取った順に指定された行間を挿入して[一時WAVに書き込みます](https://docs.python.org/3.14/library/wave.html#wave.Wave_write.writeframesraw)。
@@ -428,7 +429,7 @@ turbo で1区間を直接保存するときと、複数行を `--repair-pauses` 
 
 ### 8ビットの重みを保持する条件
 
-turbo、balanced、`--fast --repair-pauses`、常駐する int8 の合成器では `patches/packed-int8.patch` で、[上流の重みの保持方法](https://github.com/nyosegawa/irodori-cpu/blob/v0.2.0/src/linear.cpp)を各ステップで繰り返す8種類の線形層に使います。
+turbo、balanced、`--fast --repair-pauses`、常駐する int8 の合成器では `patches/packed-int8.patch` で、[上流の重みの保持方法](https://github.com/nyosegawa/irodori-cpu/blob/v0.2.1/src/linear.cpp)を各ステップで繰り返す8種類の線形層に使います。
 
 - 話者やテキストの条件は投影結果を再利用するため、変換した重みを常駐させません。
 - 子プロセスに `BOUYOMI_PACK_INT8=1` を渡し、変換後に元ファイルの該当ページを解放します。
@@ -451,7 +452,7 @@ Accelerate と OpenBLAS を使う経路では、[blas.cpp](../patches/blas.cpp) 
 `speaker-rope.patch` は、声の見本の中で音が現れる位置を表す回転角（RoPE）の正弦と余弦を、読み込みごとに一度計算します。
 
 - 同じ位置と次元に使う値は全層で共通です。
-- これは同梱の irodori-cpu 0.2.0 の `src/dit.cpp` と同じ計算方法です。
+- これは同梱の irodori-cpu 0.2.1 の `src/dit.cpp` と同じ計算方法です。
 
 `patches/blas.cpp` では、SwiGLU とシグモイドゲートの計算を16,384要素ずつに分けます。
 
@@ -463,7 +464,7 @@ Accelerate と OpenBLAS を使う経路では、[blas.cpp](../patches/blas.cpp) 
 
 [dit-workspace.patch](../patches/dit-workspace.patch) は、1つの合成器内で保持する拡散モデルの作業配列を8本から5本に減らします。
 
-- [上流の計算順](https://github.com/nyosegawa/irodori-cpu/blob/v0.2.0/src/dit.cpp#L272-L305) に沿い、初層の全分岐が同じキーと値を読み終わってから、その領域を後段のゲートと線形変換に使います。
+- [上流の計算順](https://github.com/nyosegawa/irodori-cpu/blob/v0.2.1/src/dit.cpp#L272-L305) に沿い、初層の全分岐が同じキーと値を読み終わってから、その領域を後段のゲートと線形変換に使います。
 - 条件のキーと値は別に保持します。
 - 変調の作業配列も、変調を終えたあとに注意機構の出力に使います。
 

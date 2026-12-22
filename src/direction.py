@@ -273,6 +273,11 @@ class Direction:
             self.last_hz = winner["acoustic"]["hz"]
         return x, current, synth
 
+    @property
+    def preserve_edges(self):
+        """Measured gaps count both quiet edges. Manual gaps add to them."""
+        return bool(self.data)
+
     def padding(self, i, audio, planned):
         """Count quiet edges toward the measured pause without cutting breaths."""
         if not self.auto_gap:

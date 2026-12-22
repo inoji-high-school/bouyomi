@@ -1,7 +1,6 @@
 --- a/src/synthesizer.h
 +++ b/src/synthesizer.h
-@@ -50,7 +50,14 @@
-     std::vector<float> latent;
+@@ -52,5 +52,12 @@
  };
  
 +struct Retake {
@@ -14,11 +13,9 @@
 +    std::optional<Retake> retake;
      std::string text;
      /** The words of the speech the request continues (original_text), which the model reads before the text. */
-     std::string original_text;
 --- a/src/options.cpp
 +++ b/src/options.cpp
-@@ -64,6 +64,10 @@
-         {"voice", true, {Type::String, -inf, inf, false, {}}},
+@@ -65,4 +65,8 @@
          {"language", true, {Type::String, -inf, inf, false, {"auto", "ja"}}},
          {"seed", true, {Type::Int, 0, kMaxSeed, false, {}}},
 +        {"retake_from", !rf, {Type::Int, 0, (double) longest, false, {}}},
@@ -27,9 +24,7 @@
 +        {"retake_context", !rf, {Type::Int, 0, (double) longest, false, {}}},
          {"steps", !synth.fixed_steps(), {Type::Int, 1, (double) INT_MAX, false, {}}},
          {"speed", true, {Type::Float, -inf, inf, false, {}}},
-         {"seconds", true, {Type::Float, -inf, inf, false, {}}},
-@@ -225,6 +229,13 @@
-     auto num = [&](const char * name) { return std::get<double>(values.at(name)); };
+@@ -230,4 +234,11 @@
      auto str = [&](const char * name) { return std::get<std::string>(values.at(name)); };
      Request r;
 +    if (has("retake_from") || has("retake_to") || has("retake_seed") || has("retake_context")) {
@@ -41,11 +36,9 @@
 +    }
      r.text = text;
      r.seed = has("seed") ? (uint64_t) num("seed") : seed;
-     if (has("steps")) r.steps = (int) num("steps");
 --- a/src/synthesizer.cpp
 +++ b/src/synthesizer.cpp
-@@ -364,6 +364,21 @@
-         x.resize(n);
+@@ -369,4 +369,19 @@
      }
      if (x.size() != n || draw.size() != m) throw std::runtime_error("the noise given does not have the length's frames, or its speaker noise the voice's size");
 +    if (r.retake) {
@@ -65,15 +58,13 @@
 +    }
      if (guidance.speaker_noise) c.speaker_noise = speaker_noise(draw, voice.speaker);
      if (!dit_) {
-         dit_.emplace(m_, dit_k_);
-@@ -392,11 +407,22 @@
-     t0 = std::chrono::steady_clock::now();
-     scope.emplace(out.stages, Stage::Codec);
-     Codec & codec = this->codec(r.decoder);
--    // The samples before the cut depend on no frame beyond the codec's reach past it, so the rest is not decoded.
--    const int decoded = std::min(length.frames, (int) ((samples + codec.hop() - 1) / codec.hop()) + codec.reach());
+@@ -398,7 +413,17 @@
+     const bool fast = r.decoder == kFastDecoder;
+     const int reach = fast ? FastDecoder::reach : codec(r.decoder).reach();
+-    // The samples before the cut depend on no frame beyond the decoder's reach past it.
+-    const int decoded = std::min(length.frames, (int) ((samples + codec_hop_ - 1) / codec_hop_) + reach);
 -    x.resize((size_t) decoded * latent_dim_);
-+    const int hop = codec.hop();
++    const int hop = codec_hop_;
 +    int first = 0;
 +    if (r.retake && r.retake->context >= 0) {
 +        first = std::max(0, r.retake->first - r.retake->context);
@@ -82,14 +73,17 @@
 +            throw RequestError("out_of_range", "retake lies past the end of speech", "retake_from");
 +    }
 +    // Keep the codec's receptive field and crop the same padding from streamed and returned audio.
-+    const int begin = context > 0 ? 0 : std::max(0, first - codec.reach());
-+    const int end = std::min(length.frames, (int) ((samples + hop - 1) / hop) + codec.reach());
++    const int begin = context > 0 ? 0 : std::max(0, first - reach);
++    const int end = std::min(length.frames, (int) ((samples + hop - 1) / hop) + reach);
 +    x.resize((size_t) end * latent_dim_);
 +    if (begin) x.erase(x.begin(), x.begin() + (size_t) begin * latent_dim_);
      if (context > 0) x.insert(x.begin(), history.end() - (std::ptrdiff_t) (context * latent_dim_), history.end());
+     if (fast) {
+@@ -420,5 +445,6 @@
+     }
+     Codec & codec = this->codec(r.decoder);
 -    const int64_t skip = context * codec.hop();
 +    const int64_t skip = (context + first - begin) * hop;
 +    samples -= (int64_t) first * hop;
      int64_t sent = 0, skipped = 0;
      Codec::Emit emit;
-     if (send) {

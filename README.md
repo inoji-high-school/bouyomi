@@ -46,15 +46,15 @@ Muse から質問が届いたら、同じチャットで音声を渡してくだ
 
 bouyomi は [irodori-cpu](https://github.com/nyosegawa/irodori-cpu) を使って音声を作ります。**長い音声から声の見本を選ぶときや、同じ声と読み方で何度も文章を読むとき**に、手作業を減らせます。
 
-| やりたいこと | irodori-cpu 単体（v0.2.0） | bouyomi |
+| やりたいこと | irodori-cpu 単体（v0.2.1） | bouyomi |
 | --- | --- | --- |
 | 長い音声から声を登録する | 一人の声が明瞭な区間を用意して `voice` に渡す | [声の高さの偏りを抑え、必要なときだけ BGM を分離する](docs/training.md#自動選別と調整の範囲) |
 | いつもの声で読む | `say --voice` で声のファイルを指定する | 最初の声を覚え、次からは `bouyomi 'こんにちは。'` で読める |
 | 人名や略語の読みをそろえる | 読ませたい表記に原稿を整える | [辞書](#辞書を更新する)に一度登録し、原稿を変えずに読みを指定できる |
 | 間に入る短い雑音や語尾の震えを抑える | 合成した音を聴き、必要な箇所を編集する | 標準の `balanced` が音を調べ、該当箇所を[自動で補正する](docs/usage.md#短い雑音と語尾の震えを抑える) |
-| Web アプリから音声を作る | [`serve` で OpenAI 互換の API を起動できる](https://github.com/nyosegawa/irodori-cpu/blob/v0.2.0/docs/serve.md) | 辞書や補正を使うには `bouyomi` コマンドを呼び出す |
+| Web アプリから音声を作る | [`serve` で OpenAI 互換の API を起動できる](https://github.com/nyosegawa/irodori-cpu/blob/v0.2.1/docs/serve.md) | 辞書や補正を使うには `bouyomi` コマンドを呼び出す |
 
-どちらも CPU で動き、同じ合成モデルとデコーダーを使えます。短い一文を WAV に保存する[Mac での測定](docs/results.md)では、irodori-cpu 単体のほうが早く終わりました。
+どちらも CPU で動き、同じ合成モデルとデコーダーを使えます。[Mac での測定](docs/results.md)では、短い一文を WAV に保存する時間を比べています。
 
 ## 自分で操作したいとき
 
@@ -79,6 +79,8 @@ Codex でこのリポジトリを開くと、[bouyomi 専用の SKILL.md](.agent
 初回はネットに接続して、モデルと辞書をダウンロードします。回線速度によっては時間がかかります。
 
 標準の読み上げモデルは **約1.76 GB** です。辞書や Python 環境、声の登録に使うデータの容量は別に必要です。
+
+標準の `--balanced` と `--turbo` は [Fast Decoder](docs/usage.md#fast-decoder-を試す) を使います。以前の balanced と同じデコーダーで読むには `bouyomi --balanced --decoder dena-768 'こんにちは。'` を使います。
 
 `--turbo` を初めて使うときは、追加のモデル（約1.76 GB）を自動でダウンロードし、そのまま読み上げます。追加のダウンロードを避けたいときは `bouyomi --turbo --pdd 4 'こんにちは。'` で標準のモデルを使えます。[使い方ごとのダウンロード量](docs/setup.md#使い方ごとのダウンロード量)
 
@@ -189,6 +191,6 @@ bouyomi --check-reading '今日の予定をお知らせします。'
 
 ## 利用するソフトウェアとモデル
 
-[irodori-cpu v0.2.0](https://github.com/nyosegawa/irodori-cpu/tree/v0.2.0) を [Apache License 2.0](vendor/LICENSE-irodori-cpu) の下で同梱し、ビルド時に [パッチ](patches/) を適用します。読み上げコマンドの一部は同プロジェクトの read-aloud.py を改変したものです。
+[irodori-cpu v0.2.1](https://github.com/nyosegawa/irodori-cpu/tree/v0.2.1) を [Apache License 2.0](vendor/LICENSE-irodori-cpu) の下で同梱し、ビルド時に [パッチ](patches/) を適用します。読み上げコマンドの一部は同プロジェクトの read-aloud.py を改変したものです。
 
-利用前に [Irodori-TTS](https://huggingface.co/Aratako/Irodori-TTS-v5-Small-MF) の [ライセンス](vendor/LICENSE-Irodori-TTS)、[PDD 4step](https://huggingface.co/dena-ai/Irodori-TTS-v5-Small-PDD-4step)、[PDD 2step](https://huggingface.co/dena-ai/Irodori-TTS-v5-Small-PDD-2step)、[デコーダー](https://huggingface.co/dena-ai/Semantic-DACVAE-Japanese-32dim-Distilled-Decoder) の利用条件を確認してください。声の登録には [WavLM](https://huggingface.co/microsoft/wavlm-base-plus-sv) と [AST](https://huggingface.co/MIT/ast-finetuned-audioset-10-10-0.4593) も使います。
+利用前に [Irodori-TTS](https://huggingface.co/Aratako/Irodori-TTS-v5-Small-MF) の [ライセンス](vendor/LICENSE-Irodori-TTS)、[PDD 4step](https://huggingface.co/dena-ai/Irodori-TTS-v5-Small-PDD-4step)、[PDD 2step](https://huggingface.co/dena-ai/Irodori-TTS-v5-Small-PDD-2step)、[DeNA のデコーダー](https://huggingface.co/dena-ai/Semantic-DACVAE-Japanese-32dim-Distilled-Decoder)、[Fast Decoder](https://huggingface.co/Aratako/Semantic-DACVAE-Japanese-32dim-Fast-Decoder) の利用条件を確認してください。声の登録には [WavLM](https://huggingface.co/microsoft/wavlm-base-plus-sv) と [AST](https://huggingface.co/MIT/ast-finetuned-audioset-10-10-0.4593) も使います。
