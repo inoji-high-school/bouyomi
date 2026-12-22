@@ -37,6 +37,7 @@ Muse から質問が届いたら、同じチャットで音声を渡してくだ
 | 目的 | 依頼例 |
 | --- | --- |
 | 話す速さを変える | 同じ声で、少しゆっくり読んでください。 |
+| ASMR モードで読む | 「今日も一日、お疲れさま。おやすみ。」を、耳元でささやくように読んでください。 |
 | 読み方を直す | 「朝市」を「あさいち」と読んでください。 |
 | 声を追加する | 今の声を残して、この音声を別の名前で登録してください。 |
 
@@ -58,7 +59,7 @@ bouyomi は [irodori-cpu](https://github.com/nyosegawa/irodori-cpu) を使って
 
 ## 自分で操作したいとき
 
-普段は `bouyomi 'おはよう。'` で標準の balanced を使えます。ラジオ風に話すときは `bouyomi --profile radio 'あの、昨日のことなんですけど。'`、ささやくときは `--profile asmr` を使います。[演技の強さを変える方法](docs/usage.md#声の表情を変える)
+普段は `bouyomi 'おはよう。'` で標準の balanced を使えます。ラジオ風に話すときは `bouyomi --profile radio 'あの、昨日のことなんですけど。'` を使います。[演技の強さを変える方法](docs/usage.md#声の表情を変える)
 
 [元のラジオ音源から話速・抑揚・間を測り、普通の文章に反映する](docs/radio.md)こともできます。
 
@@ -67,6 +68,16 @@ bouyomi は [irodori-cpu](https://github.com/nyosegawa/irodori-cpu) を使って
 Codex でこのリポジトリを開くと、[bouyomi 専用の SKILL.md](.agents/skills/bouyomi/SKILL.md) を使えます。たとえば「`$bouyomi` で同じ原稿を標準とラジオ風で読み、聴き比べ用の WAV を作って」と頼めます。
 
 音声の候補を残して比較したり、効果音を検査したりするには [bouyomi studio](docs/studio.md) を使います。[上流の SKILL.md](vendor/japanese-tts-asmr/SKILL.md) と [参考資料](vendor/japanese-tts-asmr/references/) も同梱しています。
+
+### ASMR モードでささやく
+
+登録した声で、耳元で話すように息を混ぜて読みます。標準のセットアップだけで使えます。
+
+```sh
+bouyomi --profile asmr '今日も一日、お疲れさま。おやすみ。'
+```
+
+声の響きを残した小声には `--profile soft` を使います。[ささやきと小声を聴き比べる・最後の一言の前に間を置く](docs/usage.md#asmr-モードでささやく)
 
 <details>
 <summary>初めてのセットアップと、声の追加方法を開く</summary>
