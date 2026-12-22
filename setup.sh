@@ -196,10 +196,26 @@ echo '標準・高速で試し読みします。'
 audio=$(./bouyomi --profile standard 'こんにちは。今日もいい天気ですね。')
 check_audio "$audio" mp3
 tmp=$(mktemp -d)
-trap 'rm -f "$tmp/test.wav"; rmdir "$tmp"' EXIT
+trap 'rm -f "$tmp/test.wav" "$tmp/resident.wav"; rmdir "$tmp"' EXIT
 ./bouyomi --profile standard --fast --seed 75275 'こんにちは。' --format wav -o "$tmp/test.wav" >/dev/null
 check_audio "$tmp/test.wav" pcm_s16le
 echo '標準・高速で試し読みできました。'
+# 常駐ワーカーは起動したままのプロセスなので、エンジンやコードを更新しても
+# 自分では入れ替わらない。動いていたら必ず止め、自動常駐が有効で turbo 用の
+# モデルが手元にある場合は新しい版で起動し直して確認する。モデルがない場合は
+# 取得せず、止めたままにする（次の --turbo で新しい版が起動する）。
+resident_status=$(./bouyomi resident status)
+if [[ "$resident_status" != *停止中* ]]; then
+    ./bouyomi resident restart ||
+        fail '常駐ワーカーを入れ替えられませんでした。合成が終わってから ./setup.sh をもう一度実行してください。'
+    if [[ -f output/.resident && -f models/pdd2.gguf ]]; then
+        ./bouyomi --turbo --seed 75275 'こんにちは。' --format wav -o "$tmp/resident.wav" >/dev/null
+        check_audio "$tmp/resident.wav" pcm_s16le
+        echo '常駐ワーカーを新しい版で起動し直しました。'
+    else
+        echo '常駐ワーカーを停止しました。次の --turbo で新しい版が起動します。'
+    fi
+fi
 echo '--turbo 用のモデルがない場合、初回に約1.76 GB を追加で取得します。追加取得を避けるには --turbo --pdd 4 を使えます。'
 command_path=${existing_command:-"$local_bin/bouyomi"}
 if [[ -z "$existing_command" && ! -e "$command_path" && ! -L "$command_path" ]]; then

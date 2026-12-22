@@ -383,8 +383,11 @@ Linux x86_64でPythonから見えるCPUが4個以下なら合成器は最大2ス
 bouyomi resident on
 bouyomi --turbo 'ねえ、明日もここで待ち合わせしよっか。'
 bouyomi resident status
+bouyomi resident restart
 bouyomi resident off
 ```
+
+`resident restart` は自動常駐の設定を残したまま、動いているワーカーだけを止めます。次の `--turbo` で起動し直します。`./setup.sh`（更新を含む）は、ワーカーが動いていたら自動で `restart` し、自動常駐が有効で turbo 用のモデルが手元にある場合はその場で新しい版を起動して確認します。モデルがない場合は取得せず、止めたままにします。
 
 `--full`、`--balanced`、`--fast` は `--resident` を付けたときだけ常駐します。同じ設定で短い返答を繰り返す例です。
 

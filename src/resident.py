@@ -75,7 +75,7 @@ def control(action):
         return
     handle = lock()
     if handle is None:
-        if action == "off":
+        if action in ("off", "restart"):
             raise RuntimeError("合成中です。終了後にもう一度試してください。")
         print("常駐合成器を使用中")
         return
@@ -86,12 +86,15 @@ def control(action):
         status = "停止中"
         if channel:
             with channel:
-                if action == "off":
+                if action in ("off", "restart"):
                     channel.sendall(b"Q")
                     channel.recv(1)
                 else:
                     channel.sendall(b"?")
                     status = channel.recv(256).decode() or status
+        if action == "restart":
+            print("常駐ワーカーを停止しました。次の --turbo で起動し直します。")
+            return
         print("turbo 自動常駐", "ON" if ENABLED.exists() else "OFF", status)
 
 

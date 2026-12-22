@@ -88,6 +88,17 @@ class TestResident(unittest.TestCase):
         thread.join(5)
         self.assertFalse(thread.is_alive())
 
+    def test_restart_stops_worker_but_preserves_setting(self):
+        resident.ENABLED.touch()
+        command, thread = self.serve()
+        with closing(resident.acquire(command)) as engine:
+            self.assertEqual(engine.rate, 48000)
+        resident.control("restart")
+        thread.join(5)
+        self.assertFalse(thread.is_alive())
+        self.assertTrue(resident.ENABLED.exists())
+        self.assertIsNone(resident.connect())
+
     def test_overlap_keeps_warm_worker_and_avoids_duplicate_weight_cache(self):
         command, thread = self.serve()
         try:

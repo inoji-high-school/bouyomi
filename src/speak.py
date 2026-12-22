@@ -1032,7 +1032,7 @@ def main():
     if (
         sys.argv[1:2] == ["resident"]
         and len(sys.argv) == 3
-        and sys.argv[2] in ("on", "off", "status")
+        and sys.argv[2] in ("on", "off", "status", "restart")
     ):
         from resident import control
 
