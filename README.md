@@ -64,6 +64,8 @@ bouyomi は [irodori-cpu](https://github.com/nyosegawa/irodori-cpu) を使って
 
 毎回ラジオ風にするには、`~/.config/bouyomi/config.toml` に `profile = "radio"` を書きます。今回だけ通常の声に戻すには `bouyomi --profile standard 'おはよう。'` を使います。[既定の話し方を選ぶ](docs/usage.md#既定の話し方を選ぶ)
 
+Codex でこのリポジトリを開くと、[bouyomi 専用の SKILL.md](.agents/skills/bouyomi/SKILL.md) を使えます。たとえば「`$bouyomi` で同じ原稿を標準とラジオ風で読み、聴き比べ用の WAV を作って」と頼めます。
+
 音声の候補を残して比較したり、効果音を検査したりするには [bouyomi studio](docs/studio.md) を使います。[上流の SKILL.md](vendor/japanese-tts-asmr/SKILL.md) と [参考資料](vendor/japanese-tts-asmr/references/) も同梱しています。
 
 <details>

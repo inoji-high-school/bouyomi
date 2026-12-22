@@ -1,0 +1,4 @@
+interface:
+  display_name: "bouyomi"
+  short_description: "登録した声で日本語を読み上げ、ラジオの話し方やモデル別の音声を比較"
+  default_prompt: "$bouyomi で同じ原稿を標準とラジオ風の声で読み、聴き比べ用の WAV を作ってください。"
