@@ -19,8 +19,8 @@ VOICE_ID = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_-]*")
 class Voice:
     name: str
     style: str = ""
-    instructions: str = "自然な話し方で、聞き取りやすく話す。"
-    long_instructions: str = "落ち着いて、言葉の区切りを意識して話す。"
+    instructions: str | None = "自然な話し方で、聞き取りやすく話す。"
+    long_instructions: str | None = "落ち着いて、言葉の区切りを意識して話す。"
     shorter_pause: str = "間を短めにして、自然に話す。"
     expressive: str = "自然な抑揚で語りかける。"
     bright_instructions: str = ""
@@ -68,6 +68,9 @@ def load_voice(name):
         settings = tomllib.load(f)
     allowed = {field.name for field in fields(Voice)} - {"name"}
     for key, value in settings.items():
+        if key in ("instructions", "long_instructions") and value is False:
+            settings[key] = None
+            continue
         if key == "high_hz":
             if type(value) not in (int, float) or not 130 <= value <= 550:
                 raise ValueError(f"ボイス設定の high_hz を確認してください。{path}")

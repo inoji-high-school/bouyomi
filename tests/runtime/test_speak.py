@@ -875,6 +875,18 @@ class TestSpeech(unittest.TestCase):
         self.assertEqual(engine.speak.call_args.kwargs["seed"], 75276)
         self.assertEqual(engine.speak.call_args.kwargs["speed"], 0.95)
 
+    def test_turbo_stream_without_default_prompt_respects_explicit_instructions(self):
+        engine = Mock(rate=48000)
+        engine.speak.return_value = (b"\x01\x00", None)
+        voice = Voice("demo", instructions=None, long_instructions=None)
+        stream_audio(engine, voice, str, ["声。"], BytesIO(), turbo=True)
+        self.assertEqual(engine.speak.call_args.args, ("声。", "demo"))
+        self.assertNotIn("instructions", engine.speak.call_args.kwargs)
+        stream_audio(
+            engine, voice, str, ["声。"], BytesIO(), turbo=True, instructions="明るく。"
+        )
+        self.assertEqual(engine.speak.call_args.kwargs["instructions"], "明るく。")
+
     def test_stream_chunks_flush_before_end_and_report_only_complete_segments(self):
         sink, progress = BytesIO(), StringIO()
         engine = Mock(rate=48000)

@@ -188,6 +188,13 @@ bouyomi --mode gentle --full --no-match --seed 813420 --speed 0.95 --format wav 
 
 ## 既定の話し方を選ぶ
 
+標準の読み上げで声ごとの演技指示を外すには、`voices/<声のID>.toml` から `style` の行を削除し、次の2項目を設定します。項目を省略すると既定の指示が入ります。通常と Turbo の両方に適用され、明示した `--instructions` はそのまま使えます。
+
+```toml
+instructions = false
+long_instructions = false
+```
+
 ユーザーごとの設定ファイルは `~/.config/bouyomi/config.toml` です。`XDG_CONFIG_HOME` を設定した場合は、その下の `bouyomi/config.toml` を使います。次の1行を保存すると、次の呼び出しからラジオ風に変わります。
 
 ```toml

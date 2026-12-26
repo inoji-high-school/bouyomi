@@ -940,7 +940,7 @@ def stream_audio(
                     speed=DEFAULT_SPEED,
                     seed=seed + i,
                     steady=False,
-                    instructions=prompt,
+                    **({"instructions": prompt} if prompt is not None else {}),
                     style=style,
                     scopes=scopes,
                     **(

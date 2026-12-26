@@ -32,6 +32,15 @@ class VoiceTests(unittest.TestCase):
         self.assertEqual(other.references, self.folder / "output/other/references")
         self.assertEqual(other.output, self.folder / "output/other")
 
+    def test_disable_default_prompts_per_length(self):
+        path = self.folder / "other.toml"
+        path.write_text("instructions = false")
+        voice = load_voice("other")
+        self.assertIsNone(voice.instructions)
+        self.assertTrue(voice.long_instructions)
+        path.write_text("instructions = false\nlong_instructions = false")
+        self.assertIsNone(load_voice("other").long_instructions)
+
     def test_no_implicit_personal_voice(self):
         parser = argparse.ArgumentParser()
         add_voice_option(parser)
