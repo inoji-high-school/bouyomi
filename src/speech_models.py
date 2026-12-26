@@ -4,9 +4,10 @@ import os
 import subprocess
 import sys
 from pathlib import Path
+from typing import TypeGuard
 
 
-def default_rf(root):
+def default_model(root):
     staged = os.environ.get("BOUYOMI_SETUP_RF")
     if staged == "off":
         return None
@@ -14,6 +15,10 @@ def default_rf(root):
     if staged or path.is_symlink() or path.is_file():
         return path.resolve(strict=True)
     return None
+
+
+def is_private_pdd(model: Path | None) -> TypeGuard[Path]:
+    return model is not None and model.name.startswith("pdd2-")
 
 
 def uses_fast_decoder(steps, decoder):

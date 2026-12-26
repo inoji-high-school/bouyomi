@@ -36,7 +36,7 @@ case "${1:-}" in
             './setup.sh          recordings/default/ の音源を初回に登録し、試し読み' \
             'セットアップ後は bouyomi で読み上げ。必要なら uv tool update-shell で PATH を設定' \
             './setup.sh --voice ID  recordings/ID/ から声を登録。最初の声を既定に設定' \
-            './setup.sh --model-release OWNER/REPO@TAG  登録声 default の専用 RF を取得（off で解除）' \
+            './setup.sh --model-release OWNER/REPO@TAG  登録声 default の専用モデルを取得（off で解除）' \
             './setup.sh --dev    読み上げに加えてテストと評価用のパッケージを導入' \
             './setup.sh --check  OS・依存ツール・再ビルドの要否だけを確認（変更なし）' \
             'Ubuntu 24.04 では不足パッケージを apt-get で導入します（一般ユーザーの場合のみ sudo）。' \

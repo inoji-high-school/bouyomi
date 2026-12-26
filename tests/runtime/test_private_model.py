@@ -54,3 +54,36 @@ class PrivateModelTest(TestCase):
                 prepare(self.root, "owner/models@v1")
         self.assertEqual(self.link.read_bytes(), b"old")
         self.assertFalse((self.link.parent / f"{self.sha}.gguf").exists())
+
+    def test_paired_model_verifies_both_components_before_activation(self):
+        weights = b'{"mean":2.5,"weights":{}}'
+        digest = hashlib.sha256(weights).hexdigest()
+        receipt = f"{self.sha}  base/test.gguf\n{digest}  prosody.json\n"
+
+        def transfer(command, **kwargs):
+            path = Path(command[-1]) / command[7]
+            if path.name == "test.gguf.gz":
+                self.assertEqual(command[3], "base")
+                path.write_bytes(self.archive)
+            else:
+                self.assertEqual(command[3], "v2")
+                if path.name == "SHA256SUMS":
+                    path.write_text(receipt)
+                else:
+                    self.assertEqual(path.name, "prosody.json")
+                    path.write_bytes(weights)
+
+        with patch("private_model.subprocess.run", side_effect=transfer):
+            model = prepare(self.root, "owner/models@v2")
+            self.assertFalse(self.link.exists())
+            activate(self.root, model)
+            self.assertEqual(self.link.read_bytes(), self.data)
+            self.assertTrue(model.name.startswith("pdd2-"))
+            weights = b"corrupt"
+            with self.assertRaisesRegex(ValueError, "SHA-256"):
+                prepare(self.root, "owner/models@v2")
+            self.assertEqual(self.link.resolve(), model.resolve())
+            self.assertEqual(
+                hashlib.sha256(model.with_suffix(".json").read_bytes()).hexdigest(),
+                digest,
+            )

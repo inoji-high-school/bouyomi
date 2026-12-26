@@ -1,4 +1,4 @@
-"""Install a private RF model from an authenticated GitHub release."""
+"""Install a private model from an authenticated GitHub release."""
 
 import gzip
 import hashlib
@@ -44,23 +44,45 @@ def prepare(root, source):
     with TemporaryDirectory(dir=folder) as tmp:
         directory = Path(tmp)
         receipt = download(repository, tag, "SHA256SUMS", directory)
-        match = re.fullmatch(
-            r"([0-9a-f]{64})  ([\w-]+\.gguf)", receipt.read_text().strip()
+        spec = receipt.read_text().strip()
+        pair = re.fullmatch(
+            r"([0-9a-f]{64})  ([\w][\w.-]*)/([\w-]+\.gguf)\n([0-9a-f]{64})  prosody\.json",
+            spec,
+            re.ASCII,
         )
+        if pair:
+            from phrase_lift import load_predictor
+
+            checksum, base_tag, name, weights = pair.groups()
+            profile = download(repository, tag, "prosody.json", directory)
+            if digest(profile) != weights:
+                raise ValueError("抑揚モデルの SHA-256 が一致しません。")
+            load_predictor(profile)
+            model = fetch_model(folder, directory, repository, base_tag, checksum, name)
+            target = folder / f"pdd2-{digest(receipt)}.gguf"
+            staged = directory / target.name
+            staged.hardlink_to(model)
+            profile.replace(target.with_suffix(".json"))
+            staged.replace(target)
+            return target
+        match = re.fullmatch(r"([0-9a-f]{64})  ([\w-]+\.gguf)", spec)
         if not match:
             raise ValueError("SHA256SUMS の形式を確認してください。")
-        checksum, name = match.groups()
-        target = folder / f"{checksum}.gguf"
-        if target.is_file() and digest(target) == checksum:
-            return target
-        archive = download(repository, tag, name + ".gz", directory)
-        staged = directory / name
-        with gzip.open(archive) as data, staged.open("xb") as file:
-            shutil.copyfileobj(data, file, 1024 * 1024)
-        if digest(staged) != checksum:
-            raise ValueError("取得したモデルの SHA-256 が一致しません。")
-        staged.replace(target)
+        return fetch_model(folder, directory, repository, tag, *match.groups())
+
+
+def fetch_model(folder, directory, repository, tag, checksum, name):
+    target = folder / f"{checksum}.gguf"
+    if target.is_file() and digest(target) == checksum:
         return target
+    archive = download(repository, tag, name + ".gz", directory)
+    staged = directory / name
+    with gzip.open(archive) as data, staged.open("xb") as file:
+        shutil.copyfileobj(data, file, 1024 * 1024)
+    if digest(staged) != checksum:
+        raise ValueError("取得したモデルの SHA-256 が一致しません。")
+    staged.replace(target)
+    return target
 
 
 def activate(root, model):
@@ -82,10 +104,17 @@ def activate(root, model):
 
 if __name__ == "__main__":
     root = Path(__file__).resolve().parents[1]
+    sys.path.insert(0, str(root / "src"))
     try:
         if sys.argv[1] == "prepare":
             print(prepare(root, sys.argv[2]))
         elif sys.argv[1] == "activate":
             activate(root, sys.argv[2])
-    except (OSError, EOFError, ValueError, subprocess.CalledProcessError) as exc:
+    except (
+        OSError,
+        EOFError,
+        TypeError,
+        ValueError,
+        subprocess.CalledProcessError,
+    ) as exc:
         sys.exit(f"モデルを切り替えられませんでした。{exc}")

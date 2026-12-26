@@ -239,7 +239,7 @@ def worker(
     pack_int8=False,
     parallel=1,
     rf=False,
-    rf_model=None,
+    private_model=None,
 ):
     from irodori_worker import Worker
 
@@ -259,8 +259,13 @@ def worker(
             available = os.process_cpu_count()
             if available is not None and available <= 4:
                 threads = min(2, available)
-    if rf_model is not None:
-        model, decoder_args = str(rf_model), []
+    if private_model is not None:
+        model = str(private_model)
+        decoder_args = (
+            ["--codec-decoder", "fast-24k"]
+            if speech_models.is_private_pdd(private_model)
+            else []
+        )
     elif rf:
         model, decoder_args = speech_models.pull(ROOT, "rf"), []
     else:
@@ -525,7 +530,7 @@ def render(
     pdd=_PRESET_PDD,
     mf_steps=None,
     guidance=None,
-    rf_model=None,
+    private_model=None,
     audit_takes=False,
     direction=None,
     startup_pool=None,
@@ -561,7 +566,7 @@ def render(
                         pack_int8=fast and repair_pauses,
                         parallel=parallel,
                         rf=guidance is not None,
-                        rf_model=rf_model,
+                        private_model=private_model,
                     )
                 )
             )
@@ -1496,12 +1501,14 @@ def main():
         or args.list_voices
         or args.print_reading
     )
-    rf_model = None
+    private_model = None
     if not model_selected and args.voice.name == "default":
-        rf_model = speech_models.default_rf(ROOT)
-        if rf_model:
-            print(f"専用 RF モデル {rf_model.stem[:12]}", file=sys.stderr)
-    if not model_selected and rf_model is None:
+        private_model = speech_models.default_model(ROOT)
+        if speech_models.is_private_pdd(private_model):
+            print(f"専用 PDD 2 モデル {private_model.stem[5:17]}", file=sys.stderr)
+        elif private_model:
+            print(f"専用 RF モデル {private_model.stem[:12]}", file=sys.stderr)
+    if not model_selected and private_model is None:
         explicit = (
             args.fast
             or args.turbo
@@ -1571,6 +1578,8 @@ def main():
             )
         args.fast = True
         args.pdd = args.pdd or 2
+    elif speech_models.is_private_pdd(private_model):
+        args.fast = True
     if args.stream and (
         args.play
         or args.mf
@@ -1723,6 +1732,8 @@ def main():
         parser.error(
             "--check-reading は標準、--mode gentle、または --profile で指定してください。"
         )
+    if speech_models.is_private_pdd(private_model):
+        args.pdd = 2
     if args.pdd is None and not (
         args.mf or args.rf or args.steady or args.retake or args.match or args.focus
     ):
@@ -1765,6 +1776,10 @@ def main():
     pronounce = str if args.no_dictionary else default_dictionary()
     if args.dictionary:
         pronounce = Dictionary(args.dictionary.expanduser())
+    if speech_models.is_private_pdd(private_model) and standard and not args.profile:
+        from phrase_lift import automatic_reading
+
+        pronounce = automatic_reading(private_model.with_suffix(".json"), pronounce)
     if args.stream:
         if sys.stdout.isatty():
             parser.error(
@@ -1775,7 +1790,7 @@ def main():
             voice,
             turbo=args.turbo,
             pdd=args.pdd,
-            rf_model=rf_model,
+            private_model=private_model,
             fast=args.fast,
             threads=args.threads,
             resident=resident,
@@ -1947,7 +1962,7 @@ def main():
             steady=args.steady,
             decoder=args.decoder,
             pdd=args.pdd,
-            rf_model=rf_model,
+            private_model=private_model,
             fast=args.fast,
             turbo=args.turbo,
             resident=resident,

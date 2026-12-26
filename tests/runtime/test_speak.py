@@ -117,6 +117,60 @@ class TestSpeech(unittest.TestCase):
         self.assertNotIn("instructions", engine.speak.call_args.kwargs)
         self.assertEqual(output.buffer.getvalue(), b"\x01\x00")
 
+    def test_private_pdd_stream_selects_fast_decoder_and_respects_explicit_style(self):
+        with (
+            TemporaryDirectory() as tmp,
+            patch("speak.ROOT", Path(tmp)),
+            patch("speak.os.chdir"),
+            patch.dict("sys.modules", irodori_worker=Mock()) as modules,
+        ):
+            voice = Voice("default")
+            voice.file.write_bytes(b"GGUF")
+            model = Path(tmp) / "models/pdd2-test.gguf"
+            model.parent.mkdir()
+            model.write_bytes(b"model")
+            model.with_suffix(".json").write_text('{"mean":3,"weights":{}}')
+            (model.parent / "default-rf.gguf").symlink_to(model.name)
+            launch = modules["irodori_worker"].Worker
+            engine = launch.return_value
+            engine.rate = 48000
+            samples = (1, 4096, -4096, 0)
+            pcm = b"".join(v.to_bytes(2, "little", signed=True) for v in samples)
+            engine.speak.return_value = (pcm, None)
+            line = "それで、ふたりでさんぽにいった。"
+            for flags in ([], ["--turbo"], ["--style", "happy"]):
+                with (
+                    self.subTest(flags=flags),
+                    patch(
+                        "sys.argv",
+                        ["bouyomi", "--voice", "default", "--stream", *flags],
+                    ),
+                    patch("sys.stdin", StringIO(line)),
+                    patch("sys.stdout") as output,
+                ):
+                    output.isatty.return_value = False
+                    output.buffer = BytesIO()
+                    main()
+                    command = launch.call_args.args[0]
+                    self.assertEqual(
+                        command[2:5],
+                        [str(model.resolve()), "--codec-decoder", "fast-24k"],
+                    )
+                    self.assertIn("int8", command)
+                    expected = (
+                        "[happy] " + line
+                        if "--style" in flags
+                        else line.replace("ふたり", "[excited, pitch lifts]ふたり")
+                    )
+                    self.assertEqual(engine.speak.call_args.args, (expected, "default"))
+                    # Standard streaming applies the file gain. Turbo streams raw samples.
+                    gain = 1 if "--turbo" in flags else 10 ** (-3.5 / 20)
+                    expected_pcm = b"".join(
+                        int(v * gain // 1).to_bytes(2, "little", signed=True)
+                        for v in samples
+                    )
+                    self.assertEqual(output.buffer.getvalue(), expected_pcm)
+
     def test_registered_default_uses_installed_rf_unless_model_is_explicit(self):
         with (
             TemporaryDirectory() as tmp,
@@ -194,9 +248,9 @@ class TestSpeech(unittest.TestCase):
             pack_int8,
             parallel,
             rf,
-            rf_model,
+            private_model,
         ):
-            self.assertIsNone(rf_model)
+            self.assertIsNone(private_model)
             self.assertFalse(rf)
             self.assertEqual(pdd, 4)
             self.assertIsNone(decoder)
@@ -365,7 +419,7 @@ class TestSpeech(unittest.TestCase):
                     "decoder": None,
                     "pdd": 4,
                     "rf": False,
-                    "rf_model": None,
+                    "private_model": None,
                 },
             )
             self.assertEqual(engine.speak.call_args.kwargs["speed"], 0.95)
