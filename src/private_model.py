@@ -1,0 +1,91 @@
+"""Install a private RF model from an authenticated GitHub release."""
+
+import gzip
+import hashlib
+import re
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+
+def digest(path):
+    with path.open("rb") as file:
+        return hashlib.file_digest(file, "sha256").hexdigest()
+
+
+def download(repository, tag, name, directory):
+    subprocess.run(
+        [
+            "gh",
+            "release",
+            "download",
+            tag,
+            "--repo",
+            repository,
+            "--pattern",
+            name,
+            "--dir",
+            str(directory),
+        ],
+        check=True,
+        stdin=subprocess.DEVNULL,
+    )
+    return directory / name
+
+
+def prepare(root, source):
+    if not re.fullmatch(r"[\w.-]+/[\w.-]+@[\w][\w.-]*", source, re.ASCII):
+        raise ValueError("モデルの取得先は OWNER/REPO@TAG で指定してください。")
+    repository, tag = source.split("@")
+    folder = root / "models"
+    folder.mkdir(exist_ok=True)
+    with TemporaryDirectory(dir=folder) as tmp:
+        directory = Path(tmp)
+        receipt = download(repository, tag, "SHA256SUMS", directory)
+        match = re.fullmatch(
+            r"([0-9a-f]{64})  ([\w-]+\.gguf)", receipt.read_text().strip()
+        )
+        if not match:
+            raise ValueError("SHA256SUMS の形式を確認してください。")
+        checksum, name = match.groups()
+        target = folder / f"{checksum}.gguf"
+        if target.is_file() and digest(target) == checksum:
+            return target
+        archive = download(repository, tag, name + ".gz", directory)
+        staged = directory / name
+        with gzip.open(archive) as data, staged.open("xb") as file:
+            shutil.copyfileobj(data, file, 1024 * 1024)
+        if digest(staged) != checksum:
+            raise ValueError("取得したモデルの SHA-256 が一致しません。")
+        staged.replace(target)
+        return target
+
+
+def activate(root, model):
+    folder = root / "models"
+    link = folder / "default-rf.gguf"
+    if link.exists() and not link.is_symlink():
+        raise ValueError(f"既存ファイルを上書きできません。{link}")
+    if model == "off":
+        link.unlink(missing_ok=True)
+        return
+    target = Path(model)
+    if target.parent != folder or not target.is_file():
+        raise ValueError("モデルが見つかりません。")
+    with TemporaryDirectory(dir=folder) as tmp:
+        new = Path(tmp) / link.name
+        new.symlink_to(target.name)
+        new.replace(link)
+
+
+if __name__ == "__main__":
+    root = Path(__file__).resolve().parents[1]
+    try:
+        if sys.argv[1] == "prepare":
+            print(prepare(root, sys.argv[2]))
+        elif sys.argv[1] == "activate":
+            activate(root, sys.argv[2])
+    except (OSError, EOFError, ValueError, subprocess.CalledProcessError) as exc:
+        sys.exit(f"モデルを切り替えられませんでした。{exc}")

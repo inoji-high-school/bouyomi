@@ -13,8 +13,14 @@ fail() {
     exit 1
 }
 
-usage='使い方: ./setup.sh [--dev | --voice ID | --check | --help]'
+usage='使い方: ./setup.sh [--dev | --voice ID | --model-release OWNER/REPO@TAG | --check | --help]'
 initial_voice=
+model_release=
+if [[ ${1:-} == --model-release ]]; then
+    [[ $# == 2 && -n $2 ]] || fail "$usage"
+    model_release=$2
+    set --
+fi
 if [[ ${1:-} == --voice ]]; then
     [[ $# == 2 && $2 =~ ^[a-zA-Z0-9][a-zA-Z0-9_-]*$ && $2 != none ]] || fail "$usage"
     initial_voice=$2
@@ -30,6 +36,7 @@ case "${1:-}" in
             './setup.sh          recordings/default/ の音源を初回に登録し、試し読み' \
             'セットアップ後は bouyomi で読み上げ。必要なら uv tool update-shell で PATH を設定' \
             './setup.sh --voice ID  recordings/ID/ から声を登録。最初の声を既定に設定' \
+            './setup.sh --model-release OWNER/REPO@TAG  登録声 default の専用 RF を取得（off で解除）' \
             './setup.sh --dev    読み上げに加えてテストと評価用のパッケージを導入' \
             './setup.sh --check  OS・依存ツール・再ビルドの要否だけを確認（変更なし）' \
             'Ubuntu 24.04 では不足パッケージを apt-get で導入します（一般ユーザーの場合のみ sudo）。' \
@@ -52,6 +59,9 @@ case "$(uname -s)" in
             fail 'Linux の自動セットアップは Ubuntu 24.04 が対象です。'
         packages=(git openssh-client curl ca-certificates build-essential patch
                   python3-dev ffmpeg libsndfile1)
+        if [[ -n $model_release && $model_release != off ]] && ! command -v gh >/dev/null; then
+            packages+=(gh)
+        fi
         if [[ $blas == ON ]]; then
             packages+=(libopenblas-dev)
         fi
@@ -192,6 +202,18 @@ if [[ -n "$initial_voice" ]]; then
         uv run --locked --dev bench/train_voice.py "$initial_voice"
     fi
 fi
+unset BOUYOMI_SETUP_RF
+if [[ -n $model_release ]]; then
+    if [[ $model_release == off ]]; then
+        BOUYOMI_SETUP_RF=off
+    else
+        [[ -f voices/default.gguf && $(cat voices/.default) == default ]] ||
+            fail '登録声 default を既定にしてから実行してください。'
+        command -v gh >/dev/null || fail 'GitHub CLI (gh) が必要です。'
+        BOUYOMI_SETUP_RF=$(.venv/bin/python -I src/private_model.py prepare "$model_release")
+    fi
+    export BOUYOMI_SETUP_RF
+fi
 echo '標準・高速で試し読みします。'
 audio=$(./bouyomi --profile standard 'こんにちは。今日もいい天気ですね。')
 check_audio "$audio" mp3
@@ -199,6 +221,10 @@ tmp=$(mktemp -d)
 trap 'rm -f "$tmp/test.wav" "$tmp/resident.wav"; rmdir "$tmp"' EXIT
 ./bouyomi --profile standard --fast --seed 75275 'こんにちは。' --format wav -o "$tmp/test.wav" >/dev/null
 check_audio "$tmp/test.wav" pcm_s16le
+if [[ -n $model_release ]]; then
+    .venv/bin/python -I src/private_model.py activate "$BOUYOMI_SETUP_RF"
+    unset BOUYOMI_SETUP_RF
+fi
 echo '標準・高速で試し読みできました。'
 # 常駐ワーカーは起動したままのプロセスなので、エンジンやコードを更新しても
 # 自分では入れ替わらない。動いていたら必ず止め、自動常駐が有効で turbo 用の

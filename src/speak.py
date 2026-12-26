@@ -239,6 +239,7 @@ def worker(
     pack_int8=False,
     parallel=1,
     rf=False,
+    rf_model=None,
 ):
     from irodori_worker import Worker
 
@@ -258,7 +259,9 @@ def worker(
             available = os.process_cpu_count()
             if available is not None and available <= 4:
                 threads = min(2, available)
-    if rf:
+    if rf_model is not None:
+        model, decoder_args = str(rf_model), []
+    elif rf:
         model, decoder_args = speech_models.pull(ROOT, "rf"), []
     else:
         model, decoder_args = speech_models.resolve(ROOT, pdd, decoder)
@@ -522,6 +525,7 @@ def render(
     pdd=_PRESET_PDD,
     mf_steps=None,
     guidance=None,
+    rf_model=None,
     audit_takes=False,
     direction=None,
     startup_pool=None,
@@ -557,6 +561,7 @@ def render(
                         pack_int8=fast and repair_pauses,
                         parallel=parallel,
                         rf=guidance is not None,
+                        rf_model=rf_model,
                     )
                 )
             )
@@ -1472,32 +1477,40 @@ def main():
         parser.error("乱数の範囲を確認してください。")
     if args.full and args.balanced:
         parser.error("--full と --balanced は併用できません。")
-    if not args.balanced and not args.full:
-        # 精度や読み方を明示した場合は、既定の balanced よりもその指定を優先する。
+    model_selected = (
+        args.pdd is not None
+        or args.mf
+        or args.rf
+        or args.decoder
+        or args.balanced
+        or args.full
+        or args.repair_pauses
+        or args.continue_lines
+        or args.steady
+        or args.retake
+        or args.focus
+        or args.match
+        or args.polish
+        or args.smooth
+        or args.score
+        or args.list_voices
+        or args.print_reading
+    )
+    rf_model = None
+    if not model_selected and args.voice.name == "default":
+        rf_model = speech_models.default_rf(ROOT)
+        if rf_model:
+            print(f"専用 RF モデル {rf_model.stem[:12]}", file=sys.stderr)
+    if not model_selected and rf_model is None:
         explicit = (
             args.fast
             or args.turbo
-            or args.mf
-            or args.rf
-            or args.pdd is not None
-            or args.decoder
             or args.stream
-            or args.continue_lines
-            or args.repair_pauses
-            or args.steady
-            or args.retake
-            or args.smooth
-            or args.polish
-            or args.focus
-            or args.match
             or (directed and not args.profile)
             or args.phrasing is not None
             or args.auto_pauses is not None
             or args.check_reading
             or args.mode == "bright"
-            or args.score
-            or args.print_reading
-            or args.list_voices
         )
         if not explicit:
             args.balanced = True
@@ -1755,6 +1768,7 @@ def main():
             voice,
             turbo=args.turbo,
             pdd=args.pdd,
+            rf_model=rf_model,
             fast=args.fast,
             threads=args.threads,
             resident=resident,
@@ -1926,6 +1940,7 @@ def main():
             steady=args.steady,
             decoder=args.decoder,
             pdd=args.pdd,
+            rf_model=rf_model,
             fast=args.fast,
             turbo=args.turbo,
             resident=resident,

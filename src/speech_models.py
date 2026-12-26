@@ -1,8 +1,19 @@
 """Resolve the model and decoder before starting a worker or encoding a voice."""
 
+import os
 import subprocess
 import sys
 from pathlib import Path
+
+
+def default_rf(root):
+    staged = os.environ.get("BOUYOMI_SETUP_RF")
+    if staged == "off":
+        return None
+    path = Path(staged) if staged else root / "models/default-rf.gguf"
+    if staged or path.is_symlink() or path.is_file():
+        return path.resolve(strict=True)
+    return None
 
 
 def uses_fast_decoder(steps, decoder):

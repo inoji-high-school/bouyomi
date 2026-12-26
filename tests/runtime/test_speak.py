@@ -55,6 +55,51 @@ class TestSpeech(unittest.TestCase):
             patch("speak.default_profile", return_value="standard")
         )
 
+    def test_registered_default_uses_installed_rf_unless_model_is_explicit(self):
+        with (
+            TemporaryDirectory() as tmp,
+            patch("speak.ROOT", Path(tmp)),
+            patch("speak.os.chdir"),
+            patch("speak.finish_single_voice"),
+            patch("speech_models.pull", return_value="stock.gguf"),
+            patch.dict("sys.modules", irodori_worker=Mock()) as modules,
+        ):
+            voice = Voice("default")
+            voice.file.write_bytes(b"GGUF")
+            model = Path(tmp) / "models/default-rf.gguf"
+            model.parent.mkdir()
+            model.write_bytes(b"test")
+            launch = modules["irodori_worker"].Worker
+            engine = launch.return_value
+            engine.rate = 48000
+            engine.speak.side_effect = pcm_reply(b"\x00\x10" * 4800)
+            for i, flags in enumerate(([], ["--turbo"], ["--pdd", "4"], ["--rf"])):
+                output = str(Path(tmp) / f"{i}.wav")
+                with (
+                    self.subTest(flags=flags),
+                    patch(
+                        "sys.argv",
+                        [
+                            "bouyomi",
+                            "--voice",
+                            "default",
+                            *flags,
+                            "こんにちは。",
+                            "-o",
+                            output,
+                        ],
+                    ),
+                ):
+                    main()
+                    command = launch.call_args.args[0]
+                    self.assertEqual(
+                        command[2], str(model.resolve()) if i < 2 else "stock.gguf"
+                    )
+                    if i < 2:
+                        self.assertNotIn("--codec-decoder", command)
+                        self.assertNotIn("--steps", command)
+                    self.assertTrue(Path(output).is_file())
+
     def test_float_samples_matches_every_pcm16_value(self):
         import numpy as np
 
@@ -87,7 +132,9 @@ class TestSpeech(unittest.TestCase):
             pack_int8,
             parallel,
             rf,
+            rf_model,
         ):
+            self.assertIsNone(rf_model)
             self.assertFalse(rf)
             self.assertEqual(pdd, 4)
             self.assertIsNone(decoder)
@@ -256,6 +303,7 @@ class TestSpeech(unittest.TestCase):
                     "decoder": None,
                     "pdd": 4,
                     "rf": False,
+                    "rf_model": None,
                 },
             )
             self.assertEqual(engine.speak.call_args.kwargs["speed"], 0.95)
