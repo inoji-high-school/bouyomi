@@ -1644,6 +1644,13 @@ def main():
             print(name)
         return
     voice = args.voice
+    # Older installations can have prompts saved in default.toml.
+    if (
+        not args.profile
+        and not args.mode
+        and (not explicit_voice or voice.name == "default")
+    ):
+        voice = replace(voice, style="", instructions=None, long_instructions=None)
     if args.profile:
         if args.style is None:
             args.style = profile.style

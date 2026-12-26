@@ -61,7 +61,7 @@ done
 
 ## 話し方を調整する
 
-必要な項目だけを `voices/demo.toml` に書きます。省いた項目には[共通の初期値](../src/voices.py)を使います。追加の声にほかの声の設定は引き継がれません。
+標準プロファイルで声を省略すると、保存したタグと短文・長文の指示は付きません。`--voice default` も同じです。別の声を `--voice demo` と明示して話し方を指定するには、必要な項目だけを `voices/demo.toml` に書きます。省いた項目には[共通の初期値](../src/voices.py)を使います。追加の声にほかの声の設定は引き継がれません。
 
 ```toml
 style = "calm"
@@ -76,7 +76,7 @@ whisper_prompt = "喫茶店、商店街。"
 | 項目 | 使う場面 |
 | --- | --- |
 | `style` | 話し方のタグ。角括弧は付けない |
-| `instructions`、`long_instructions` | 標準の読み方で、区間が49文字以下なら前者、50文字以上なら後者 |
+| `instructions`、`long_instructions` | 区間が49文字以下なら前者、50文字以上なら後者。各項目を `false` にするとその指示を省く |
 | `gentle_instructions` | [`--mode gentle`](usage.md#ゆったりした会話を読む) の指示。使用する声の TOML に書く |
 | `shorter_pause`、`expressive` | 間の自動調整で読み直すとき |
 | `high_hz` | 見本の有声音の高さの90パーセンタイル。[明るい読みの比較](usage.md#標準ボイスで読み上げる)で使う。自動作成時に保存されるため手入力は不要 |

@@ -34,7 +34,7 @@ GGUF はファイル形式です。合成モデルと声の見本はどちらも
 | PDD 2ステップと `fast-24k` | `--turbo` の既定。[速度と音色を調整する](usage.md#生成速度と表情を選ぶ) |
 | [Irodori-TTS v5-Small-MF](https://huggingface.co/Aratako/Irodori-TTS-v5-Small-MF) | `--mf` で使うモデルの重み。`irodori-cpu` が CPU で動かします。標準は Q8_0 版、約1.65 GB |
 | `voices/default.gguf` | 手元で選んだ発話を[数値列に変換](https://github.com/nyosegawa/irodori-cpu/blob/v0.2.1/src/voice-file.cpp#L19-L58)した声の見本。長さや発話数は録音によって変わる |
-| 台本と指示 | 標準では49文字までに `instructions`、50文字以上に `long_instructions` を使う。話速は0.95倍 |
+| 台本と指示 | 標準では演技指示を付けない。[話し方の指定方法](usage.md#既定の話し方を選ぶ)。話速は0.95倍 |
 
 1. irodori-cpu 0.2.1 が読み込み時に[見本から声の特徴を取り出します](https://github.com/nyosegawa/irodori-cpu/blob/v0.2.1/src/synthesizer.cpp#L138-L164)。モデルの重みは固定で、発話のたびに原音を検索して抑揚を写す処理はありません。
 2. bouyomi が区切りと指示を決め、合成に渡す文にだけ[辞書](usage.md#単語の読みを指定する)を適用します。たとえば「TTS」は「ティーティーエス」に変わります。

@@ -55,6 +55,68 @@ class TestSpeech(unittest.TestCase):
             patch("speak.default_profile", return_value="standard")
         )
 
+    def test_old_voice_settings_do_not_direct_default_speech(self):
+        voice = Voice("default")
+        voice.file.write_bytes(b"GGUF")
+        voice.file.with_name(".default").write_text("default")
+        config = voice.file.with_suffix(".toml")
+        legacy = (
+            'style = "calm"\ninstructions = "低く。"\nlong_instructions = "静かに。"'
+        )
+        config.write_text(legacy)
+        with patch("speak.worker") as worker, patch("speak.os.chdir"):
+            engine = worker.return_value
+            engine.rate = 48000
+            engine.speak.side_effect = pcm_reply(b"\x00\x10" * 4800)
+            for i, flags in enumerate(
+                (
+                    [],
+                    ["--turbo"],
+                    ["--voice", "default", "--turbo"],
+                    ["--instructions", "明るく。", "--style", "happy"],
+                )
+            ):
+                target = voice.file.with_name(f"sample{i}.wav")
+                lines = ["あ" * 49, "い" * 50]
+                argv = ["bouyomi", *flags, "\n".join(lines), "-o", str(target)]
+                with self.subTest(flags=flags), patch("sys.argv", argv):
+                    engine.speak.reset_mock()
+                    main()
+                    self.assertEqual(engine.speak.call_count, 2)
+                    for line, call in zip(
+                        lines, engine.speak.call_args_list, strict=True
+                    ):
+                        if "--instructions" in flags:
+                            self.assertEqual(call.args, ("[happy] " + line, "default"))
+                            self.assertEqual(call.kwargs["instructions"], "明るく。")
+                        else:
+                            self.assertEqual(call.args, (line, "default"))
+                            self.assertNotIn("instructions", call.kwargs)
+        self.assertEqual(config.read_text(), legacy)
+
+    def test_turbo_stream_ignores_saved_prompts_on_the_selected_default(self):
+        voice = Voice("demo")
+        voice.file.write_bytes(b"GGUF")
+        voice.file.with_name(".default").write_text("demo")
+        voice.file.with_suffix(".toml").write_text(
+            'style = "calm"\ninstructions = "静かに。"'
+        )
+        engine = Mock(rate=48000)
+        engine.speak.return_value = (b"\x01\x00", None)
+        with (
+            patch("sys.argv", ["bouyomi", "--turbo", "--stream"]),
+            patch("sys.stdin", StringIO("こんにちは。")),
+            patch("sys.stdout") as output,
+            patch("speak.worker", return_value=engine),
+            patch("speak.os.chdir"),
+        ):
+            output.isatty.return_value = False
+            output.buffer = BytesIO()
+            main()
+        self.assertEqual(engine.speak.call_args.args, ("こんにちは。", "demo"))
+        self.assertNotIn("instructions", engine.speak.call_args.kwargs)
+        self.assertEqual(output.buffer.getvalue(), b"\x01\x00")
+
     def test_registered_default_uses_installed_rf_unless_model_is_explicit(self):
         with (
             TemporaryDirectory() as tmp,
@@ -1286,6 +1348,7 @@ class TestSpeech(unittest.TestCase):
             with patch("sys.argv", args):
                 main()
             first, retry, expressive = engine.speak.call_args_list
+            self.assertNotIn("instructions", first.kwargs)
             for call in (retry, expressive):
                 self.assertEqual(first.args, call.args)
                 self.assertEqual(
@@ -1293,7 +1356,8 @@ class TestSpeech(unittest.TestCase):
                     dict(first.kwargs, instructions=call.kwargs["instructions"]),
                 )
             self.assertEqual(
-                len({c.kwargs["instructions"] for c in (first, retry, expressive)}), 3
+                len({c.kwargs.get("instructions") for c in (first, retry, expressive)}),
+                3,
             )
             self.assertEqual(len(refine.call_args.args[0]), 116000)
             self.assertEqual(
@@ -1617,10 +1681,7 @@ class TestSpeech(unittest.TestCase):
             for request in engine.speak.call_args_list:
                 self.assertEqual(request.kwargs["speed"], 0.95)
                 self.assertEqual(request.kwargs["steps"], 6)
-                self.assertEqual(
-                    "自然な話し方で、聞き取りやすく話す。",
-                    request.kwargs["instructions"],
-                )
+                self.assertNotIn("instructions", request.kwargs)
             self.assertTrue(dest.is_file())
 
             # Explicit time ranges refer to the original four-step take.
@@ -1634,7 +1695,7 @@ class TestSpeech(unittest.TestCase):
             engine.speak.assert_called_once()
             self.assertNotIn("steps", engine.speak.call_args.kwargs)
 
-    def test_long_lines_keep_speed_but_use_natural_pauses(self):
+    def test_default_omits_prompts_at_both_lengths_and_keeps_speed(self):
         with (
             TemporaryDirectory() as d,
             patch("speak.worker") as worker,
@@ -1652,14 +1713,8 @@ class TestSpeech(unittest.TestCase):
             self.assertEqual(
                 [short.kwargs["speed"], long.kwargs["speed"]], [0.95, 0.95]
             )
-            self.assertEqual(
-                short.kwargs["instructions"],
-                "自然な話し方で、聞き取りやすく話す。",
-            )
-            self.assertEqual(
-                long.kwargs["instructions"],
-                "落ち着いて、言葉の区切りを意識して話す。",
-            )
+            self.assertNotIn("instructions", short.kwargs)
+            self.assertNotIn("instructions", long.kwargs)
 
     def test_gentle_keeps_the_voice_and_can_replay_the_listening_example(self):
         with (
@@ -1730,9 +1785,10 @@ class TestSpeech(unittest.TestCase):
             path = Path(d) / "plan.json"
             path.write_text('{"seeds":[7],"pauses":[0,0]}')
             for name, options, speed, guided in [
-                ("plain", [], 0.95, True),
-                ("original", ["--speed", "1.0"], 1.0, True),
-                ("speed", ["--speed", "0.87"], 0.87, True),
+                ("plain", [], 0.95, False),
+                ("directed", ["--instructions", "明るく。"], 0.93, True),
+                ("original", ["--speed", "1.0"], 1.0, False),
+                ("speed", ["--speed", "0.87"], 0.87, False),
                 ("plan", ["--phrasing", str(path)], 0.93, False),
                 ("style", ["--style", "gentle"], 0.93, False),
                 ("mode", ["--mode", "bright"], 0.93, False),
