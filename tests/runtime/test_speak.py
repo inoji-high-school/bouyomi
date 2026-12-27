@@ -171,6 +171,44 @@ class TestSpeech(unittest.TestCase):
                     )
                     self.assertEqual(output.buffer.getvalue(), expected_pcm)
 
+    def test_plain_private_pdd_keeps_standard_and_turbo_text_unmarked(self):
+        with (
+            TemporaryDirectory() as tmp,
+            patch("speak.ROOT", Path(tmp)),
+            patch("speak.os.chdir"),
+            patch("irodori_worker.Worker") as launch,
+        ):
+            Voice("default").file.write_bytes(b"GGUF")
+            model = Path(tmp) / "models/pdd2-test-plain.gguf"
+            model.parent.mkdir()
+            model.write_bytes(b"model")
+            (model.parent / "default-rf.gguf").symlink_to(model.name)
+            engine = launch.return_value
+            engine.rate = 48000
+            engine.speak.return_value = (b"\x01\x00" * 4, None)
+            line = "それで、ふたりでさんぽにいった。"
+            for flags in ([], ["--turbo"]):
+                with (
+                    self.subTest(flags=flags),
+                    patch(
+                        "sys.argv",
+                        ["bouyomi", "--voice", "default", "--stream", *flags],
+                    ),
+                    patch("sys.stdin", StringIO(line)),
+                    patch("sys.stdout") as output,
+                ):
+                    output.isatty.return_value = False
+                    output.buffer = BytesIO()
+                    main()
+                    command = launch.call_args.args[0]
+                    self.assertEqual(
+                        command[2:5],
+                        [str(model.resolve()), "--codec-decoder", "fast-24k"],
+                    )
+                    self.assertIn("int8", command)
+                    self.assertEqual(engine.speak.call_args.args, (line, "default"))
+                    self.assertNotIn("instructions", engine.speak.call_args.kwargs)
+
     def test_registered_default_uses_installed_rf_unless_model_is_explicit(self):
         with (
             TemporaryDirectory() as tmp,

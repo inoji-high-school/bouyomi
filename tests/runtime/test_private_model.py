@@ -40,6 +40,22 @@ class PrivateModelTest(TestCase):
             self.assertFalse(self.link.is_symlink())
             self.assertEqual(model.read_bytes(), self.data)
 
+    def test_plain_pdd_verifies_and_reuses_model_without_profile(self):
+        self.receipt = f"{self.sha}  pdd2/test.gguf\n"
+        with patch("private_model.subprocess.run", side_effect=self.transfer) as run:
+            model = prepare(self.root, "owner/models@v1")
+            self.assertEqual(model.name, f"pdd2-{self.sha}-plain.gguf")
+            self.assertFalse(model.with_suffix(".json").exists())
+            self.assertFalse(self.link.exists())
+            activate(self.root, model)
+            self.assertEqual(self.link.read_bytes(), self.data)
+            self.assertEqual(prepare(self.root, "owner/models@v1"), model)
+            self.assertEqual(run.call_count, 3)
+            self.receipt = f"{'0' * 64}  pdd2/test.gguf\n"
+            with self.assertRaisesRegex(ValueError, "SHA-256"):
+                prepare(self.root, "owner/models@v1")
+            self.assertEqual(self.link.resolve(), model.resolve())
+
     def test_failure_keeps_previous_model(self):
         self.link.parent.mkdir()
         previous = self.link.parent / "old.gguf"

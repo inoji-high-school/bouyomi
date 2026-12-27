@@ -65,6 +65,16 @@ def prepare(root, source):
             profile.replace(target.with_suffix(".json"))
             staged.replace(target)
             return target
+        plain = re.fullmatch(r"([0-9a-f]{64})  pdd2/([\w-]+\.gguf)", spec, re.ASCII)
+        if plain:
+            checksum, name = plain.groups()
+            model = fetch_model(folder, directory, repository, tag, checksum, name)
+            target = folder / f"pdd2-{checksum}-plain.gguf"
+            if not target.is_file() or not target.samefile(model):
+                staged = directory / target.name
+                staged.hardlink_to(model)
+                staged.replace(target)
+            return target
         match = re.fullmatch(r"([0-9a-f]{64})  ([\w-]+\.gguf)", spec)
         if not match:
             raise ValueError("SHA256SUMS の形式を確認してください。")

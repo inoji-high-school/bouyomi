@@ -1776,7 +1776,12 @@ def main():
     pronounce = str if args.no_dictionary else default_dictionary()
     if args.dictionary:
         pronounce = Dictionary(args.dictionary.expanduser())
-    if speech_models.is_private_pdd(private_model) and standard and not args.profile:
+    if (
+        speech_models.is_private_pdd(private_model)
+        and not private_model.name.endswith("-plain.gguf")
+        and standard
+        and not args.profile
+    ):
         from phrase_lift import automatic_reading
 
         pronounce = automatic_reading(private_model.with_suffix(".json"), pronounce)
